@@ -172,7 +172,8 @@ type HastNode = {
   children?: HastNode[];
 };
 
-const citationPattern = /\[(?:空间资料|通用资料|资料)[1-9]\d*\]/g;
+// 同时支持半角/全角括号引用，以及不带括号的「空间资料N」「通用资料N」（裸「资料N」易误伤正文，不识别）
+const citationPattern = /\[((?:空间资料|通用资料|资料)[1-9]\d*)\]|【((?:空间资料|通用资料|资料)[1-9]\d*)】|((?:空间资料|通用资料)[1-9]\d*)/g;
 
 function citationPlugin(sourceMap: ReadonlyMap<string, SourceReference>) {
   return () => {
@@ -189,8 +190,9 @@ function citationPlugin(sourceMap: ReadonlyMap<string, SourceReference>) {
         let cursor = 0;
         for (const match of child.value.matchAll(citationPattern)) {
           const raw = match[0];
+          const label = match[1] ?? match[2] ?? match[3];
           const start = match.index;
-          const source = sourceMap.get(raw.slice(1, -1));
+          const source = label ? sourceMap.get(label) : undefined;
           if (!source) continue;
           if (start > cursor) replacement.push({ type: "text", value: child.value.slice(cursor, start) });
           replacement.push({

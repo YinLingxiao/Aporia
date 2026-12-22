@@ -21,6 +21,11 @@ function localToday() {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
+function localNow() {
+  const date = new Date();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 function row(value: TaskDraft): DraftRow { return { key: crypto.randomUUID(), value }; }
 
 function DraftEditor({ draft, label, onChange, onDelete }: { draft: TaskDraft; label: string; onChange: (value: TaskDraft) => void; onDelete: () => void }) {
@@ -94,7 +99,8 @@ export default function AiBreakdownDialog({ open, subjects, defaultSubjectId, in
     const id = ++requestId.current;
     setError(""); setStage("generating");
     try {
-      const draft = await agendaApi.breakdown({ goal: goal.trim(), subjectId: subjectId || null, deadlineDate: deadline || null, today: localToday() });
+      const now = localNow();
+      const draft = await agendaApi.breakdown({ goal: goal.trim(), subjectId: subjectId || null, deadlineDate: deadline || null, today: now.slice(0, 10), now });
       if (id !== requestId.current) return;
       setParent(row(draft.parent)); setChildren(draft.children.map(row)); setStage("preview");
     } catch (cause) {

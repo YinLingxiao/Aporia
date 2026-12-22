@@ -155,6 +155,100 @@ test('跨消息隔离：各消息只认自己 sources 里的 label', () => {
   assert.ok(first.includes('[资料9]') && second.includes('[资料1]'));
 });
 
+test('不带括号的「空间资料N / 通用资料N」命中 sourceMap 时渲染为按钮，裸「资料N」不识别', () => {
+  const md = loadMarkdown();
+  const sources = [
+    { id: 's1', documentId: 'doc-1', title: '讲义', label: '空间资料1', page: 2, excerpt: '空间原文', source: 'space' },
+    { id: 's2', documentId: 'doc-2', title: '通识', label: '通用资料2', page: 4, excerpt: '通用原文', source: 'general' },
+    { id: 's3', documentId: 'doc-3', title: '自由', label: '资料1', page: 1, excerpt: '自由原文', source: 'general' },
+  ];
+  const html = render(md, {
+    text: '见空间资料1《讲义》与通用资料2；正文里的资料1不当引用；空间资料9未命中。',
+    sources,
+    onOpenCitation: noop,
+  });
+  assert.deepEqual(marks(html), ['空间资料1', '通用资料2']);
+  assert.equal((html.match(/<button/g) ?? []).length, 2);
+  assert.ok(html.includes('>空间资料1</button>《讲义》'), '保留原文显示，后续书名号留在按钮外');
+  assert.ok(html.includes('>通用资料2</button>'));
+  assert.ok(html.includes('正文里的资料1不当引用'), '裸「资料N」不应转为按钮');
+  assert.ok(html.includes('空间资料9未命中'), '未命中的空间资料9保持纯文本');
+});
+
+test('全角括号【空间资料N / 通用资料N / 资料N】渲染为按钮并保留原文括号', () => {
+  const md = loadMarkdown();
+  const sources = [
+    { id: 's1', documentId: 'doc-1', title: '讲义', label: '空间资料1', page: 2, excerpt: '空间原文', source: 'space' },
+    ...SOURCES,
+  ];
+  const html = render(md, {
+    text: '参见【空间资料1】、【通用资料3】、【资料1】及【空间资料9】。',
+    sources,
+    onOpenCitation: noop,
+  });
+  assert.deepEqual(marks(html), ['空间资料1', '通用资料3', '资料1']);
+  assert.ok(html.includes('>【空间资料1】</button>'));
+  assert.ok(html.includes('>【通用资料3】</button>'));
+  assert.ok(html.includes('>【资料1】</button>'));
+  assert.ok(html.includes('【空间资料9】'));
+});
+
+test('数字边界：「空间资料12」不会被拆成「空间资料1」', () => {
+  const md = loadMarkdown();
+  const sources = [
+    { id: 's1', documentId: 'doc-1', title: '讲义1', label: '空间资料1', page: 1, excerpt: '摘录1', source: 'space' },
+    { id: 's2', documentId: 'doc-2', title: '通用1', label: '通用资料1', page: 1, excerpt: '通用1', source: 'general' },
+  ];
+  const html = render(md, {
+    text: '空间资料12、通用资料12、[空间资料12]、【空间资料12】不应误匹配；空间资料1和通用资料1正常。',
+    sources,
+    onOpenCitation: noop,
+  });
+  assert.deepEqual(marks(html), ['空间资料1', '通用资料1']);
+  assert.ok(html.includes('空间资料12、通用资料12、[空间资料12]、【空间资料12】'));
+  assert.ok(html.includes('>空间资料1</button>和'));
+  assert.ok(html.includes('>通用资料1</button>正常'));
+
+  const withTwelve = [
+    ...sources,
+    { id: 's12', documentId: 'doc-12', title: '讲义12', label: '空间资料12', page: 12, excerpt: '摘录12', source: 'space' },
+  ];
+  const htmlTwelve = render(md, { text: '空间资料12 与 空间资料1', sources: withTwelve, onOpenCitation: noop });
+  assert.deepEqual(marks(htmlTwelve), ['空间资料12', '空间资料1']);
+});
+
+test('代码与链接保护同样覆盖不带括号和全角括号引用', () => {
+  const md = loadMarkdown();
+  const sources = [
+    { id: 's1', documentId: 'doc-1', title: '讲义', label: '空间资料1', page: 2, excerpt: '空间原文', source: 'space' },
+  ];
+  const html = render(md, {
+    text: [
+      '正文空间资料1，行内 `空间资料1` 与 `【空间资料1】`，',
+      '链接 [空间资料1](https://example.com/a) 与 [【空间资料1】](https://example.com/b)，',
+      '',
+      '```txt',
+      '空间资料1 【空间资料1】',
+      '```',
+    ].join('\n'),
+    sources,
+    onOpenCitation: noop,
+  });
+  assert.deepEqual(marks(html), ['空间资料1']);
+  assert.ok(!/<a[^>]*>[^<]*<button/.test(html), '链接内部不应嵌套按钮');
+});
+
+test('点击回调：全角括号与无括号引用均使用 source.label 作为 data-citation-label', () => {
+  const sources = [
+    { id: 's1', documentId: 'doc-1', title: '讲义', label: '空间资料1', page: 5, excerpt: '空间摘录', source: 'space' },
+  ];
+  const calls = [];
+  const captured = captureButtonRenderer({ text: '空间资料1 与 【空间资料1】', sources, onOpenCitation: (req) => calls.push(req) });
+  const element = captured.components.button({ type: 'button', className: ['citationMark'], 'data-citation-label': '空间资料1', children: '空间资料1' });
+  element.props.onClick();
+  assert.deepEqual(calls, [{ documentId: 'doc-1', title: '讲义', page: 5, excerpt: '空间摘录' }]);
+});
+
 // ---------------------------------------------------------------- 点击回调（捕获真实 button renderer）
 
 /** 捕获 Markdown 传给 ReactMarkdown 的 components，取其 button renderer 直接验证 onClick 行为。 */

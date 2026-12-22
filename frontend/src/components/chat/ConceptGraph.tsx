@@ -47,6 +47,48 @@ const TYPE_LABEL: Record<GraphKind, string> = {
   fog: "待解锁",
 };
 
+function charWidth(char: string): number {
+  return char.charCodeAt(0) > 127 ? 1 : 0.58;
+}
+
+function visualWidth(text: string): number {
+  return Array.from(text).reduce((sum, char) => sum + charWidth(char), 0);
+}
+
+/** 按视觉宽度折行（最多 maxLines 行），超出时只在最后一行末尾加省略号。 */
+export function wrapLabelText(text: string, maxUnits: number, maxLines: number): { lines: string[]; truncated: boolean } {
+  const chars = Array.from(text);
+  const limit = Math.max(4, maxUnits);
+  if (visualWidth(text) <= limit) return { lines: [text], truncated: false };
+  const lines: string[] = [];
+  let cursor = 0;
+  for (let lineIndex = 0; lineIndex < maxLines && cursor < chars.length; lineIndex += 1) {
+    const isLast = lineIndex === maxLines - 1;
+    let out = "";
+    let used = 0;
+    while (cursor < chars.length) {
+      const char = chars[cursor];
+      const w = charWidth(char);
+      if (used + w > limit && out.length > 0) break;
+      out += char;
+      used += w;
+      cursor += 1;
+    }
+    if (isLast && cursor < chars.length) {
+      lines.push(`${out.replace(/(?<=.{2})[（(][^）)]*$/, "")}…`);
+      return { lines, truncated: true };
+    }
+    // 不把「（演示）」这样的括号拆到两行
+    const open = isLast || cursor >= chars.length ? null : /(?<=.{2})[（(][^）)]*$/.exec(out);
+    if (open) {
+      cursor -= Array.from(open[0]).length;
+      out = out.slice(0, open.index);
+    }
+    lines.push(out);
+  }
+  return { lines, truncated: cursor < chars.length };
+}
+
 function truncate(text: string, limit: number) {
   const chars = Array.from(text);
   return chars.length <= limit ? text : `${chars.slice(0, limit).join("")}…`;
@@ -155,7 +197,7 @@ function NodeMasteryBadge({ label, ink, level, text }: {
 }) {
   const width = (10 + Array.from(text).reduce((sum, char) => sum + (char.charCodeAt(0) > 127 ? 8 : 4.5), 0)) * ink;
   const x = label.x - (label.anchor === "end" ? width : label.anchor === "middle" ? width / 2 : 0);
-  const y = label.y + 14 * ink;
+  const y = label.y + (label.lines.length - 1) * label.lineHeight + 14 * ink;
   return (
     <g className={styles.nodeBadge} data-level={level} aria-hidden="true">
       <rect x={x} y={y - 6 * ink} width={width} height={12 * ink} rx={6 * ink} />
@@ -164,23 +206,47 @@ function NodeMasteryBadge({ label, ink, level, text }: {
   );
 }
 
-function labelOf(node: GraphNode, count: number, ink = 1) {
+export function labelOf(node: Pick<GraphNode, "ring" | "label" | "x" | "y">, count: number, ink = 1, badged = false) {
   const radius = RADIUS[node.ring];
   const next = node.ring === "inner" ? RADIUS.mid : node.ring === "mid" ? RADIUS.outer : null;
   const dot = nodeRadius(count, radius) * Math.min(ink, 1.8);
   const gap = next == null ? CX - radius - dot - 14 : next - radius - dot * 2 - 16;
   const chord = count <= 1 ? gap : 2 * radius * Math.sin(Math.PI / count) - dot;
-  const limit = Math.max(4, Math.min(8, Math.floor(Math.min(gap, chord) / (13 * ink))));
   const sortedAngle = Math.atan2(node.y - CY, node.x - CX);
   const cos = Math.cos(sortedAngle);
   const sin = Math.sin(sortedAngle);
   const labelR = radius + dot + 9 * ink;
+  const anchor = cos > 0.3 ? "start" as const : cos < -0.3 ? "end" as const : "middle" as const;
+  const x = CX + cos * labelR;
+  const baseY = CY + sin * labelR + (Math.abs(cos) <= 0.3 ? (sin >= 0 ? 4 : -4) : 0);
+  // 留出 10px 画布边距；横向留白充足时放宽上限，节点稀疏时允许折成两行。
+  const canvasMax = anchor === "start"
+    ? VB - 10 - x
+    : anchor === "end"
+      ? x - 10
+      : 2 * Math.min(x - 10, VB - 10 - x);
+  const horizRoom = anchor === "middle"
+    ? Math.min(canvasMax, count <= 1 ? VB - 20 : Math.max(gap, chord))
+    : Math.min(canvasMax, gap);
+  const maxUnits = Math.max(4, Math.min(12, Math.floor(horizRoom / (11.5 * ink))));
+  const arc = count <= 1 ? VB : 2 * labelR * Math.sin(Math.PI / count);
+  // 窄面板里字相对环距更大（ink 高），两行加小标会压到邻环，保持单行
+  const maxLines = arc >= 56 * ink && ink <= 1.7 ? 2 : 1;
+  const lineHeight = 13 * ink;
+  const wrapped = wrapLabelText(node.label, maxUnits, maxLines);
+  // 顶部正中的标签向上抬起，给第二行和掌握度小标留位置，避免压到圆点。
+  const y = anchor === "middle" && sin < 0
+    ? baseY - (wrapped.lines.length - 1) * lineHeight - (badged ? 11 * ink : 0)
+    : baseY;
   return {
-    text: truncate(node.label, limit),
+    text: wrapped.lines.join(""),
+    lines: wrapped.lines,
+    truncated: wrapped.truncated,
+    lineHeight,
     full: node.label,
-    x: CX + cos * labelR,
-    y: CY + sin * labelR + (Math.abs(cos) <= 0.3 ? (sin >= 0 ? 4 : -4) : 0),
-    anchor: cos > 0.3 ? "start" as const : cos < -0.3 ? "end" as const : "middle" as const,
+    x,
+    y,
+    anchor,
     dot,
   };
 }
@@ -336,8 +402,8 @@ export function ConceptGraph({
   const masteryShare = points?.length ? points.filter((point) => point.level === "mastered").length / points.length : 0;
   const progress = 2 * Math.PI * 40;
 
-  const showTip = (event: { clientX: number; clientY: number }, text: string, full: string) => {
-    if (text === full) {
+  const showTip = (event: { clientX: number; clientY: number }, full: string, truncated: boolean) => {
+    if (!truncated) {
       setTip(null);
       return;
     }
@@ -459,11 +525,11 @@ export function ConceptGraph({
                 <title>{name}</title>
                 {graph.nodes.map((node) => {
                   const count = graph.nodes.filter((item) => item.ring === node.ring).length;
-                  const label = labelOf(node, count, ink);
                   const on = selected === node.id;
                   const associatedLevel = levels?.get(node.id);
                   const level = levels && associatedLevel === undefined ? "insufficient_evidence" : associatedLevel;
                   const badge = level ? t(`knowledge.${level}`) : "";
+                  const label = labelOf(node, count, ink, Boolean(level));
                   return (
                     <g
                       key={node.id}
@@ -485,8 +551,14 @@ export function ConceptGraph({
                           setSelected(node.id);
                         }
                       }}
-                      onMouseEnter={(event) => showTip(event, label.text, label.full)}
+                      onMouseEnter={(event) => showTip(event, label.full, label.truncated)}
                       onMouseLeave={() => setTip(null)}
+                      onFocus={(event) => {
+                        if (typeof event.currentTarget.getBoundingClientRect !== "function") return;
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        showTip({ clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }, label.full, label.truncated);
+                      }}
+                      onBlur={() => setTip(null)}
                     >
                       <circle cx={node.x} cy={node.y} r={Math.max(label.dot + 5, 12)} className={styles.hit} />
                       <circle cx={node.x} cy={node.y} r={label.dot + 3.5} className={styles.focusRing} />
@@ -512,8 +584,10 @@ export function ConceptGraph({
                         />
                       )}
                       <text x={label.x} y={label.y} textAnchor={label.anchor} dominantBaseline="central" className={styles.label}>
-                        {label.text}
                         <title>{label.full}</title>
+                        {label.lines.length === 1 ? label.lines[0] : label.lines.map((line, index) => (
+                          <tspan key={index} x={label.x} dy={index === 0 ? 0 : label.lineHeight}>{line}</tspan>
+                        ))}
                       </text>
                       {level && <NodeMasteryBadge label={label} ink={ink} level={level} text={badge} />}
                     </g>

@@ -36,6 +36,14 @@ export type ModelSignal =
   | { state: "ok"; at: number }
   | { state: "unavailable"; at: number; detail?: string };
 
+/** 一次真实连接测试的结果；stale 表示期间又开始了新的检查，这次的结果作废。 */
+export interface ModelTestResult {
+  ok: boolean;
+  model?: string;
+  error?: string;
+  stale?: boolean;
+}
+
 export interface SettingsDialogProps {
   source: DataSource;
   health: HealthState;
@@ -44,6 +52,8 @@ export interface SettingsDialogProps {
   modelError?: string;
   onCheckHealth: () => void;
   onConfigChange: (config: AIConfigStatus, saved: boolean) => void;
+  /** 用当前默认模型真实测一次连接 */
+  onTestModel?: () => Promise<ModelTestResult>;
   onClose: () => void;
   user?: AuthUser;
   initialTab?: SettingsTab;
@@ -63,7 +73,7 @@ export type AccountPaneProps = Pick<
 
 export type ModelsPaneProps = Pick<
   SettingsDialogProps,
-  "source" | "health" | "modelSignal" | "onCheckHealth" | "onConfigChange"
+  "source" | "health" | "modelSignal" | "onCheckHealth" | "onConfigChange" | "onTestModel"
 > & {
   modelError: string;
 };

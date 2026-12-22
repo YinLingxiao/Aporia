@@ -144,7 +144,7 @@ def test_learning_roles_get_the_fields_their_contract_describes():
 
 def test_thread_knows_its_four_sources_and_only_the_thread_is_told_about_web_search():
     search = prompt_text(THREAD_PROMPTS, "search")
-    for name in ("course_sources", "search_good_problems", "web_search", "session_search", "sources[].label", "[网N]"):
+    for name in ("course_sources", "search_good_problems", "web_search", "session_search", "sources[].label", "[空间资料N]", "[通用资料N]", "[网N]"):
         assert name in search, name
     assert "不要用 web_search 找题" in search and "不编造来源" in search
     # the coordinator has no web tools: it hands both kinds of lookup to a thread
@@ -154,6 +154,13 @@ def test_thread_knows_its_four_sources_and_only_the_thread_is_told_about_web_sea
     rows = [{"role": "user", "content": "你好", "kind": "text", "status": "complete", "meta_json": "{}"}]
     chat_system = chat_messages(rows, [], None, [], conversation_role={"role": "chat"})[0]["content"]
     assert "web_search" not in chat_system
+
+
+def test_learning_space_prompt_requires_bracketed_citation_labels():
+    course_sources = LEARNING_PROMPTS["context"]["fields"]["course_sources"]
+    assert "[空间资料N]" in course_sources
+    assert "[通用资料N]" in course_sources
+    assert "sources[].label" in course_sources
 
 
 def test_role_prompts_stay_within_their_length_budget():

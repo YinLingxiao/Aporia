@@ -87,3 +87,73 @@ test('decodeText：优先 UTF-8（去 BOM），非法 UTF-8 回退 GB18030', () 
   const gbk = new Uint8Array([0xd0, 0xd5, 0xc3, 0xfb]);
   assert.equal(panel.decodeText(gbk.buffer), '姓名');
 });
+
+test('PPTX 预览：同一个 iframe 只写一次 srcdoc，缩放变化时换新的 iframe', async (t) => {
+  const React = require('react');
+  const { act, all, mount } = require('./component-dom.cjs');
+  const pptxModule = { exports: {} };
+  new Function('module', 'exports', 'require', js)(pptxModule, pptxModule.exports, (name) => {
+    if (resolveI18n(name)) return resolveI18n(name);
+    if (name.endsWith('.css')) return { default: {} };
+    const client = { downloadBytes: async () => new Blob([new Uint8Array([0x50, 0x4b, 3, 4])]) };
+    if (name === '@/lib/api/material-client') return { createMaterialClient: () => client };
+    if (name === '@/lib/api/errors') return { toApiError: error => ({ message: String(error) }) };
+    if (name === '@/lib/cx') return { cx: (...parts) => parts.filter(Boolean).join(' ') };
+    if (name === '@/lib/materials/pptx') return {
+      renderPptxDocument: async () => ({ html: '<p>slide</p>', slideCount: 1, width: 960, height: 720 }),
+      clampPptxScale: (width) => width / 960,
+      pptxFrameDocument: (html, scale) => `zoom:${scale}`,
+    };
+    if (name === './chat/Markdown') return { Markdown: () => null };
+    return require(name);
+  });
+  let open;
+  const Host = () => {
+    const [material, setMaterial] = React.useState(null);
+    open = setMaterial;
+    return React.createElement(pptxModule.exports.MaterialPreviewPanel, { material, onClose() {} });
+  };
+  const container = await mount(t, React.createElement(Host));
+
+  // 记录每个 iframe 被写过几次 srcdoc：真实 Chromium 里首次加载途中再写一次就会一直空白。
+  const writes = new Map();
+  const createElement = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = createElement(tag);
+    if (tag === 'iframe') {
+      const setAttribute = node.setAttribute.bind(node);
+      node.setAttribute = (name, value) => {
+        if (name.toLowerCase() === 'srcdoc') writes.set(node, [...(writes.get(node) ?? []), String(value)]);
+        setAttribute(name, value);
+      };
+    }
+    return node;
+  };
+  let width = 0;
+  Object.defineProperty(Object.getPrototypeOf(document.body), 'clientWidth', { configurable: true, get: () => width });
+  const observers = new Set();
+  const previous = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe() { observers.add(this.callback); }
+    disconnect() { observers.delete(this.callback); }
+  };
+  t.after(() => { globalThis.ResizeObserver = previous; });
+  const resize = (next) => act(() => { width = next; for (const callback of [...observers]) callback(); });
+  const frames = () => all(container, (node) => node.tagName === 'IFRAME');
+
+  await act(async () => {
+    open({ id: 'm1', kind: 'pptx', title: 'deck.pptx', sizeBytes: 100 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.equal(frames().length, 0, '还没量到宽度时不渲染 iframe');
+
+  await resize(373);
+  const [first] = frames();
+  assert.ok(first);
+  await resize(365);
+  const [second] = frames();
+  assert.notEqual(second, first);
+  assert.equal(frames().length, 1);
+  assert.deepEqual([...writes.values()], [[`zoom:${373 / 960}`], [`zoom:${365 / 960}`]]);
+});

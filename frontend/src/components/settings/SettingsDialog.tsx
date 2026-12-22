@@ -21,7 +21,7 @@ import type { SettingsDialogProps, SettingsTab } from "./types";
 export type { SettingsTab } from "./types";
 
 export function SettingsDialog({
-  source, health, studentId, modelSignal, modelError = "", onCheckHealth, onConfigChange, onClose, user,
+  source, health, studentId, modelSignal, modelError = "", onCheckHealth, onConfigChange, onTestModel, onClose, user,
   initialTab = "general", initialGroup, onRename, onUploadAvatar, onRemoveAvatar, onRestartOnboarding,
 }: SettingsDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -147,6 +147,7 @@ export function SettingsDialog({
                       modelError={modelError}
                       onCheckHealth={onCheckHealth}
                       onConfigChange={onConfigChange}
+                      onTestModel={onTestModel}
                     />
                   )}
                   {tab === "advanced" && (

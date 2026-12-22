@@ -21,10 +21,32 @@ const STATUS_LABEL: Record<string, string> = {
 /* 打印时只保留一页纸本身：CSS Modules 不允许纯全局选择器，所以这段规则以内联 <style> 挂载。 */
 const PRINT_CSS = `
 @media print {
-  @page { size: A4; margin: 10mm; }
+  @page { size: A4; margin: 7mm 8mm; }
   body > *:not([data-cheatsheet-root]) { display: none !important; }
   html, body { overflow: visible !important; height: auto !important; background: Canvas !important; }
 }`;
+
+/** 打印前可靠展开所有自测答案，并在打印结束后还原用户原先的展开状态。 */
+export function createPrintAnswerController(getDetails: () => Array<{ open: boolean }>) {
+  let saved: Array<{ element: { open: boolean }; wasOpen: boolean }> | null = null;
+  const expand = () => {
+    // 防止打印按钮与 beforeprint 连续触发时覆盖最初的展开状态。
+    if (saved) return;
+    saved = getDetails().map((element) => {
+      const wasOpen = Boolean(element.open);
+      element.open = true;
+      return { element, wasOpen };
+    });
+  };
+  const restore = () => {
+    if (!saved) return;
+    for (const { element, wasOpen } of saved) {
+      element.open = wasOpen;
+    }
+    saved = null;
+  };
+  return { expand, restore };
+}
 
 type Preview = Pick<Sheet["sections"], "pitfalls" | "conclusions">;
 
@@ -85,6 +107,10 @@ export function CheatSheet({ subject, notes, initialSheet, onClose }: {
   const [loading, setLoading] = useState(!initialSheet);
   const [error, setError] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
+  const [printAnswers] = useState(() => createPrintAnswerController(() => {
+    const root = typeof document === "undefined" ? null : document.querySelector("[data-cheatsheet-root]");
+    return root ? Array.from(root.querySelectorAll<HTMLDetailsElement>("details")) : [];
+  }));
 
   const load = useCallback(async (force: boolean) => {
     setLoading(true);
@@ -118,6 +144,16 @@ export function CheatSheet({ subject, notes, initialSheet, onClose }: {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  useEffect(() => {
+    window.addEventListener("beforeprint", printAnswers.expand);
+    window.addEventListener("afterprint", printAnswers.restore);
+    return () => {
+      window.removeEventListener("beforeprint", printAnswers.expand);
+      window.removeEventListener("afterprint", printAnswers.restore);
+      printAnswers.restore();
+    };
+  }, [printAnswers]);
 
   const exportMarkdown = () => {
     if (!sheet) return;
@@ -160,7 +196,10 @@ export function CheatSheet({ subject, notes, initialSheet, onClose }: {
           <Button size="sm" variant="secondary" icon={<Download size={13} />} disabled={!sheet} onClick={exportMarkdown}>
             {tx("导出 Markdown")}
           </Button>
-          <Button size="sm" variant="primary" icon={<Printer size={13} />} disabled={!sheet} onClick={() => window.print()}>
+          <Button size="sm" variant="primary" icon={<Printer size={13} />} disabled={!sheet} onClick={() => {
+            printAnswers.expand();
+            window.print();
+          }}>
             {tx("打印 / 导出 PDF")}
           </Button>
           <button type="button" className={styles.close} aria-label={tx("关闭")} title={tx("关闭（Esc）")} onClick={onClose}>
@@ -267,7 +306,7 @@ export function CheatSheet({ subject, notes, initialSheet, onClose }: {
                   {quiz.map((q, i) => (
                     <li key={`${i}-${q.question}`}>
                       <Md text={q.question} />
-                      <details className={styles.answer} open>
+                      <details className={styles.answer}>
                         <summary>{tx("答案")}</summary>
                         <Md text={q.answer} />
                       </details>

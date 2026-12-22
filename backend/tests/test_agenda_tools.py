@@ -117,6 +117,39 @@ class PlanningChat(FakeChat):
             yield "finish", "stop"
 
 
+def test_agenda_add_clears_only_past_today_start_and_reports_it(tmp_path, monkeypatch):
+    from datetime import datetime
+    monkeypatch.setattr("app.agent_tools.agenda._now", lambda: datetime(2026, 12, 22, 23, 11))
+    ctx, _ = ctx_for(tmp_path)
+    result = call("agenda_add", {
+        "tasks": [
+            {"title": "今天已过", "scheduled_start_at": "2026-12-22T19:00"},
+            {"title": "今天未到", "scheduled_start_at": "2026-12-22T23:30"},
+            {"title": "补记昨天", "scheduled_start_at": "2026-12-21T19:00"},
+            {"title": "明天早读", "scheduled_start_at": "2026-12-23T08:00"},
+        ],
+    }, ctx)
+    by_title = {task["title"]: task for task in result["tasks"]}
+    assert by_title["今天已过"]["scheduled_date"] == "2026-12-22"
+    assert "scheduled_start_at" not in by_title["今天已过"]
+    assert by_title["今天未到"]["scheduled_start_at"] == "2026-12-22T23:30"
+    assert by_title["补记昨天"]["scheduled_start_at"] == "2026-12-21T19:00"
+    assert by_title["明天早读"]["scheduled_start_at"] == "2026-12-23T08:00"
+    assert result["cleared_past_start_times"] == [{
+        "id": by_title["今天已过"]["id"],
+        "title": "今天已过",
+        "original_start_at": "2026-12-22T19:00",
+    }]
+    assert result["note"]
+
+    # agenda_update 由用户明确指定时间，不做清空
+    moved = call("agenda_update", {
+        "task_id": by_title["今天已过"]["id"],
+        "scheduled_start_at": "2026-12-22T19:00",
+    }, ctx)
+    assert moved["updated"]["scheduled_start_at"] == "2026-12-22T19:00"
+
+
 def test_chat_turn_creates_agenda_task_visible_in_agenda_api(tmp_path):
     model = PlanningChat()
     with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:

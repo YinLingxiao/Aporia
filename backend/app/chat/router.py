@@ -1,6 +1,8 @@
 """Free-chat endpoints. Conversations do not require a problem; exercises are optional context."""
 
 import asyncio
+import json
+import re
 from collections import OrderedDict
 from contextlib import aclosing
 from typing import Literal
@@ -16,6 +18,7 @@ from app.chat.schemas import (
     StartExercise, UpdateConversation, UpdateMemory, MessageText, ReviewDecision, ReviewProposal, RouteDecision,
 )
 from app.models.model_library_schemas import ConversationModelUpdate
+from app.chat.plan import PlanStore
 from app.chat.service import ChatService
 from app.chat.skills import skill_import, system_skills, user_skills
 from app.chat.store import UNSET, ChatStore, is_system_event_row
@@ -27,6 +30,87 @@ from app.learner.route import decide_route
 from app.services.problems import PROBLEMS
 
 SUGGEST_MIN_CHARS, SUGGEST_MAX_CHARS, SUGGEST_CACHE_LIMIT = 12, 80, 256
+SUGGEST_AWAITING_QUESTION = "我还在思考这个问题，先别直接给答案，能给我一个切入点或小提示吗？"
+SUGGEST_AWAITING_QUIZ = "这道题我还在想，先别告诉我答案，可以给我一个排查思路的小提示吗？"
+SUGGEST_AWAITING_CODE = "这段代码我先自己试着写，如果卡住了，可以给我一个小提示但先别给完整答案吗？"
+_AWAITING_WIDGET_TYPES = frozenset({"micro_quiz", "code_playground"})
+_WIDGET_BLOCK_RE = re.compile(
+    r"(?m)^[ \t]*(?:```|~~~)(?:knowgap-widget|widget)[^\n]*\n([\s\S]*?)(?:^[ \t]*(?:```|~~~)[ \t]*$|\Z)"
+)
+_FENCE_RE = re.compile(r"(?m)^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*$|\Z)")
+_INLINE_FENCE_RE = re.compile(r"```[\s\S]*?```")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_OPTION_RE = re.compile(r"[（(]?[A-Ha-h1-9][.、:：)）]|[-•·]\s")
+_SELF_ANSWER_RE = re.compile(r"^(?:因为|所以|答案是|结论是|其实就是|也就是说|简单来说|本质上|原因是)")
+_NUDGE_RE = re.compile(r"(?:想一想|想想|告诉我|说说|试试|试着|不确定|没关系|不用|先猜|写下|发我|回复|提示|思考|慢慢来|画个?图|举个?例|补充)")
+_WILLINGNESS_RE = re.compile(
+    # 「要不要牺牲一个存储单元」是在问知识，只有后面接着教学动作或直接结束才是在征求意愿
+    r"(?:(?:要不要|需不需要|是否需要)(?:[？?]|我|继续|接着|往下|休息|再来|来[一个道几]|试|练|看[看下一]|出[个一道几题]|举[个一例]|画[个一张图]|换[个一种])|"
+    r"需要我[^\n？?]{0,24}(?:吗|好吗|行吗|不)[？?]?$|想不想|愿不愿意|"
+    r"(?:可以|要|还要)?继续(?:往下|讲|看|学|了)?吗[？?]?$|"
+    r"(?:接着|往下)(?:讲|看|聊|推)?(?:吗|好吗|行吗)[？?]?$|"
+    r"(?:再|换)(?:举)?个?例子吗[？?]?$|"
+    r"画个?图(?:吗|看看吗)?[？?]?$|"
+    r"出(?:个|一道|几道)?(?:小)?题(?:吗|考考你吗|练练吗)?[？?]?$|"
+    r"做成卡片[^\n？?]{0,12}吗[？?]?$|"
+    r"(?:(?:先|想先|要先)(?:看|聊|讲|学|拆|练|做|走|复习)|从[^\n，。；？?]{1,16}开始)[^\n？?]{0,30}还是)"
+)
+_QUIZ_VETO_RE = re.compile(
+    r"(?:你觉得|你认为|猜猜|为什么|为何|怎么算|等于|多少|什么关系|什么区别|哪[个种项]对|哪个是|对不对|是不是因为|说说)"
+)
+
+
+def _awaiting_widget_kind(content: str) -> str | None:
+    for match in _WIDGET_BLOCK_RE.finditer(content or ""):
+        body = match.group(1)
+        try:
+            widget = json.loads(body)
+        except ValueError:
+            found = re.search(r'"type"\s*:\s*"(micro_quiz|code_playground)"', body)
+            if found:
+                return found.group(1)
+            continue
+        if isinstance(widget, dict) and widget.get("type") in _AWAITING_WIDGET_TYPES:
+            return widget["type"]
+    return None
+
+
+def _has_awaiting_question(content: str) -> bool:
+    """正文结尾有没有等学习者作答的提问；拿不准按有算，代价只是给一句要提示的建议。"""
+    text = _FENCE_RE.sub("\n", content or "")
+    text = _INLINE_CODE_RE.sub(" ", _INLINE_FENCE_RE.sub(" ", text))
+    text = re.sub(r"[#>*_~]", "", text)
+    for match in reversed(list(re.finditer(r"[^。！!？?；;\n]*[？?]+", text))):
+        after = text[match.end():].lstrip(" \t\"'“”‘’」』）)】")
+        lines = [line.strip() for line in after.split("\n") if line.strip()]
+        # 后面可以跟着收尾语或选项列表；隔了大段讲解就不是在等回答
+        tail = "".join(line for line in lines if not _OPTION_RE.match(line))
+        if len(tail) > (160 if _NUDGE_RE.search(tail) else 60):
+            return False
+        if _SELF_ANSWER_RE.match(tail):
+            continue
+        if _QUIZ_VETO_RE.search(match[0]) or not _WILLINGNESS_RE.search(match[0]):
+            return True
+    return False
+
+
+def _awaiting_learner_suggestion(store: ChatStore, conversation_id: str, student_id: str, content: str) -> str | None:
+    widget_kind = _awaiting_widget_kind(content)
+    if widget_kind == "micro_quiz":
+        return SUGGEST_AWAITING_QUIZ
+    if widget_kind == "code_playground":
+        return SUGGEST_AWAITING_CODE
+    if _has_awaiting_question(content):
+        return SUGGEST_AWAITING_QUESTION
+    try:
+        plan = PlanStore(store).read(conversation_id, student_id)
+    except LookupError:
+        return None
+    if any(step.get("status") == "awaiting_learner" for step in plan.get("steps", [])):
+        return SUGGEST_AWAITING_QUESTION
+    return None
+
+
 STREAM_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 ASIDE_PROMPT = (
     "你在回答学习者对上文某句话的随手提问。根据下面的对话片段和被选中的原文，"
@@ -192,6 +276,10 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
         if not history or history[-1]["role"] != "assistant":
             return {"suggestion": "", "message_id": None}
         last_msg = history[-1]
+        # 正在等学习者作答时直接返回不含答案的提示建议，避免模型替学习者作答
+        awaiting = _awaiting_learner_suggestion(store, conversation_id, current_student(), last_msg["content"] or "")
+        if awaiting is not None:
+            return {"suggestion": awaiting, "message_id": last_msg["id"]}
         cache_key = (conversation_id, last_msg["id"])
         if cache_key in _suggest_cache:
             _suggest_cache.move_to_end(cache_key)
@@ -206,7 +294,8 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
             "要求：\n"
             "1. 必须用第一人称口吻（如『那就按你说的…』『好，我们先从…开始，结合具体例子讲讲…』『我理解核心是…，那如果遇到…情况呢？』）。\n"
             "2. 紧扣 assistant 最后一段提出的问题、分支建议或下一步行动，不要空泛客套。\n"
-            "3. 只输出这一句预测文本本身，不要加引号、不要加任何前缀或解释。\n\n"
+            "3. 不得给出 assistant 所提问题的答案、结论或推导。\n"
+            "4. 只输出这一句预测文本本身，不要加引号、不要加任何前缀或解释。\n\n"
             + "\n\n".join(snippet_turns)
         )
         try:

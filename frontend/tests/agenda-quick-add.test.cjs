@@ -392,3 +392,106 @@ test('半/整 only belong to the clock when glued to 点 and not starting a word
   assert.equal(parse('明天下午3点半 复习').fields.scheduledStartAt, '2026-10-22T15:30');
   assert.equal(parse('明天8点整 早读').fields.scheduledStartAt, '2026-10-22T08:00');
 });
+
+test('compound date-period words, spaced clocks and Chinese priority words work together', () => {
+  const text = '明晚 8 点复习栈和队列 1 小时 高优';
+  const result = parse(text);
+  assert.equal(result.title, '复习栈和队列');
+  assert.deepEqual(result.fields, {
+    title: '复习栈和队列',
+    priority: 2,
+    labels: [],
+    subjectId: null,
+    scheduledDate: '2026-10-22',
+    scheduledStartAt: '2026-10-22T20:00',
+    durationMinutes: 60,
+    deadlineDate: null,
+  });
+  for (const token of result.tokens) {
+    assert.equal(text.slice(token.start, token.end), token.raw);
+  }
+
+  assert.equal(start('今晚 8 点复习'), '2026-10-21T20:00');
+  // 「后晚」没人这么说，却会把「下课后晚 8 点」误判成后天
+  assert.equal(start('下课后晚 8 点复习'), '2026-10-21T20:00');
+  assert.equal(parse('讨论后晚上 8 点提交').title, '讨论后提交');
+  assert.equal(start('明早 8 点复习'), '2026-10-22T08:00');
+  assert.equal(start('今早 8 点复习'), '2026-10-21T08:00');
+
+  // 钟点不紧跟日期词也沿用「晚」；「明晚上8点」整体识别，「今晚上课」的「上」留在标题里
+  assert.equal(start('明晚复习 8点'), '2026-10-22T20:00');
+  assert.equal(parse('明晚上8点复习').title, '复习');
+  assert.equal(start('明晚上8点复习'), '2026-10-22T20:00');
+  assert.equal(parse('今晚上课 7 点').title, '上课');
+  assert.equal(start('今晚上课 7 点'), '2026-10-21T19:00');
+
+  const dateOnly = parse('明晚复习');
+  assert.equal(dateOnly.title, '复习');
+  assert.equal(dateOnly.fields.scheduledDate, '2026-10-22');
+  assert.equal(dateOnly.fields.scheduledStartAt, null);
+
+  assert.equal(start('8 点 复习'), '2026-10-21T08:00');
+  assert.equal(start('8 点半 复习'), '2026-10-21T08:30');
+  assert.equal(start('晚上 8 点 30 分 复习'), '2026-10-21T20:30');
+
+  assert.equal(parse('复习 高优先级').fields.priority, 2);
+  assert.equal(parse('复习 中优先级').fields.priority, 3);
+  assert.equal(parse('复习 低优先级').fields.priority, 4);
+  assert.equal(parse('复习 低优先级').tokens.length, 1);
+
+  const ddl = parse('明晚 8 点前 交作业');
+  assert.equal(ddl.title, '交作业');
+  assert.equal(ddl.fields.deadlineDate, '2026-10-22');
+  assert.equal(ddl.fields.scheduledDate, null);
+  assert.equal(ddl.fields.scheduledStartAt, null);
+});
+
+test('cancelling compound date or priority keeps original text intact', () => {
+  const text = '明晚 8 点复习栈和队列 1 小时 高优';
+  const full = parse(text);
+  const byKind = Object.fromEntries(full.tokens.map((token) => [token.kind, token]));
+
+  const noDate = parse(text, WED, SUBJECTS, [byKind.date.key]);
+  assert.ok(noDate.title.includes('明晚'));
+  assert.equal(noDate.fields.scheduledDate, '2026-10-21');
+  assert.equal(noDate.fields.scheduledStartAt, '2026-10-21T08:00');
+
+  const noTime = parse(text, WED, SUBJECTS, [byKind.time.key]);
+  assert.equal(noTime.fields.scheduledDate, '2026-10-22');
+  assert.equal(noTime.fields.scheduledStartAt, null);
+  assert.ok(noTime.title.includes('8 点'));
+
+  const noPriority = parse(text, WED, SUBJECTS, [byKind.priority.key]);
+  assert.equal(noPriority.fields.priority, 4);
+  assert.ok(noPriority.title.includes('高优'));
+
+  const restored = parse(text, WED, SUBJECTS, full.tokens.map((token) => token.key));
+  assert.equal(restored.title, text);
+  assert.deepEqual(restored.tokens, []);
+});
+
+test('ordinary phrases with 点 or 优 are not misparsed as time, date or priority', () => {
+  for (const text of [
+    '第 3 点',
+    '第3点',
+    '3 点建议',
+    '提高优先级',
+    '高优惠',
+    '优先队列',
+    '复习 2 点内容',
+    '高优先级队列',
+    '复习高优先级抢占',
+    '总结高优先级反转原因',
+    '分析高优生作业',
+  ]) {
+    const result = parse(text);
+    assert.equal(result.title, text, `${text} 不应被误拆`);
+    assert.deepEqual(result.tokens, [], `${text} 不应产生识别片段`);
+    assert.equal(result.fields.scheduledStartAt, null);
+    assert.equal(result.fields.priority, 4);
+  }
+  const afterEvening = parse('然后晚上 8 点复习');
+  assert.equal(afterEvening.title, '然后复习');
+  assert.equal(afterEvening.fields.scheduledStartAt, '2026-10-21T20:00');
+  assert.equal(parse('最后晚上复习').title, '最后晚上复习');
+});

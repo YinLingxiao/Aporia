@@ -26,7 +26,7 @@ import { useAuth } from "../auth/useAuth";
 import { MaterialLibrary } from "../MaterialLibrary";
 import { MaterialPreviewPanel } from "../MaterialPreviewPanel";
 import type { CitationOpenRequest } from "./Markdown";
-import type { ModelSignal } from "../settings/ModelAccessCard";
+import type { ModelSignal, ModelTestResult } from "../settings/ModelAccessCard";
 import { DesktopBridge } from "../desktop/DesktopBridge";
 import { SettingsDialog, type SettingsTab } from "../settings/SettingsDialog";
 import { Toaster, useToasts } from "../ui/Toaster";
@@ -165,6 +165,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   const [modelError, setModelError] = useState("");
   const [modelChecking, setModelChecking] = useState(true);
   const needsModelTest = useRef(false);
+  const modelCheckSeq = useRef(0);
   const [gate, setGate] = useState<"checking" | "welcome" | "app">("checking");
   const [helpOpen, setHelpOpen] = useState(false);
   const [welcomeBusy, setWelcomeBusy] = useState(false);
@@ -199,32 +200,56 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     }
   }, []);
 
-  const checkModel = useCallback(async (fromSave = false) => {
+  const checkModel = useCallback(async (options?: {
+    fromSave?: boolean;
+    forceTest?: boolean;
+    closeOnSuccess?: boolean;
+  }): Promise<ModelTestResult> => {
+    const fromSave = options?.fromSave ?? false;
+    const forceTest = options?.forceTest ?? false;
+    const closeOnSuccess = options?.closeOnSuccess ?? (fromSave && !forceTest);
+    const seq = ++modelCheckSeq.current;
     setModelChecking(true);
     setModelError("");
     try {
       const config = await getAIConfig();
+      if (seq !== modelCheckSeq.current) return { ok: false, stale: true };
       if (!config.configured) {
         needsModelTest.current = true;
         setModelConfigured(false);
-        if (fromSave) setModelError(tx("默认模型还不可用。请确认服务商已启用，并且密钥或 ChatGPT 套餐已授权。"));
-        return;
+        const error = tx("默认模型还不可用。请确认服务商已启用，并且密钥或 ChatGPT 套餐已授权。");
+        if (fromSave || forceTest) setModelError(error);
+        return { ok: false, error };
       }
-      if (needsModelTest.current) {
-        await testAIConfig({
+      if (forceTest || needsModelTest.current) {
+        const result = await testAIConfig({
           baseUrl: config.baseUrl, model: config.model, apiKey: "",
           authMode: config.authMode, projectId: config.projectId, location: config.location,
         });
+        if (seq !== modelCheckSeq.current) return { ok: false, stale: true };
         needsModelTest.current = false;
-        setSettingsOpen(false);
+        setModelConfigured(true);
+        if (closeOnSuccess) setSettingsOpen(false);
+        return { ok: true, model: result.model || config.model };
       }
       setModelConfigured(true);
+      return { ok: true, model: config.model };
     } catch (error: unknown) {
-      setModelError(error instanceof Error && error.message ? error.message : tx("无法确认模型连接，请检查后端是否启动、模型配置是否可用，然后重试。"));
+      if (seq !== modelCheckSeq.current) return { ok: false, stale: true };
+      // 测过失败后，下一次检查（含首页「重试」）必须重新测，不能只看配置在不在就算可用。
+      if (forceTest) needsModelTest.current = true;
+      const message = error instanceof Error && error.message ? error.message : tx("无法确认模型连接，请检查后端是否启动、模型配置是否可用，然后重试。");
+      setModelError(message);
+      return { ok: false, error: message };
     } finally {
-      setModelChecking(false);
+      if (seq === modelCheckSeq.current) setModelChecking(false);
     }
   }, [tx]);
+
+  const testModel = useCallback(
+    () => checkModel({ fromSave: true, forceTest: true, closeOnSuccess: false }),
+    [checkModel],
+  );
 
   useEffect(() => {
     void checkHealth();
@@ -440,15 +465,15 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
       needsModelTest.current = true;
       setModelConfigured(false);
     } else if (saved) {
-      void checkModel(true);
+      void checkModel({ fromSave: true });
     }
   }, [checkModel]);
 
   useEffect(() => {
-    if (!resumeAfterModel.current || modelChecking || modelError || modelConfigured !== true) return;
+    if (!resumeAfterModel.current || settingsOpen || modelChecking || modelError || modelConfigured !== true) return;
     resumeAfterModel.current = false;
     retryFailedRef.current();
-  }, [modelChecking, modelConfigured, modelError]);
+  }, [modelChecking, modelConfigured, modelError, settingsOpen]);
 
   const openMemories = (ids: string[] = []) => {
     setMemoryFocus(ids);
@@ -680,6 +705,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
             error={welcomeError}
             onCheckHealth={() => void checkHealth()}
             onConfigChange={handleConfigChange}
+            onTestModel={testModel}
             onRename={onRename}
             onUploadAvatar={onUploadAvatar}
             onRemoveAvatar={onRemoveAvatar}
@@ -1109,6 +1135,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
           modelError={modelError}
           onCheckHealth={() => void checkHealth()}
           onConfigChange={handleConfigChange}
+          onTestModel={testModel}
           onRename={onRename}
           onUploadAvatar={onUploadAvatar}
           onRemoveAvatar={onRemoveAvatar}

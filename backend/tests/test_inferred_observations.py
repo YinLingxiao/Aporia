@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from app.chat.agent import REVIEW_PROMPT, validate_analysis
+from app.chat.agent import ANALYSIS_PROMPT, REVIEW_PROMPT, validate_analysis
 from app.chat.cheatsheet import pitfalls, to_markdown
 from app.chat.store import ChatStore
 from app.main import create_app
@@ -159,3 +159,172 @@ def test_insights_evidence_includes_source(tmp_path):
         )
         evidence = client.get(f"/api/subjects/{space['id']}/insights").json()["misconceptions"][0]["evidence"][0]
     assert evidence["source"] == "inferred" and evidence["quote"] == BASIS
+
+
+def test_analysis_prompt_scopes_related_memory_id_for_misconceptions():
+    rule6 = next(line for line in ANALYSIS_PROMPT.splitlines() if "related_memory_id" in line and "mastery" in line)
+    assert "misconception" in rule6 and "错误内容相同" in rule6 and "effect=weakens" in rule6
+    assert "同一知识点下的不同错误各记一条" in rule6 and "topic" in rule6
+    assert "mastery / preference" in rule6 and "同一知识点" in rule6
+
+
+def test_transient_preference_checks_whole_sentence_not_just_quote():
+    cases = [
+        ("这道题你一步一步来，每步等我回答", "每步等我回答"),
+        ("这题不用写代码，直接讲思路", "直接讲思路"),
+        ("这一题先给提示，别给答案", "别给答案"),
+        ("今天先跳过证明，看例子就行", "看例子就行"),
+        ("这回用 Python 演示，画个图", "画个图"),
+        ("For this problem, go step by step, wait for my answer", "wait for my answer"),
+        ("Skip the proof this time, just show examples", "just show examples"),
+    ]
+    for user_text, quote in cases:
+        result = validate_analysis(
+            {"observations": [observation("preference", "节奏", "偏好", quote)]},
+            user_text, None, [],
+        )
+        assert result["observations"] == [], f"should drop {quote!r} in {user_text!r}"
+
+
+def test_transient_sentence_does_not_drop_other_sentence_or_long_term_wording():
+    kept_cases = [
+        ("这道题你一步一步来，每步等我回答。以后都用中文讲", "以后都用中文讲"),
+        ("这道题你一步一步来，每步等我回答。以后都用中文讲", "用中文讲"),
+        ("这道题你一步一步来\n以后都用中文讲", "用中文讲"),
+        ("这题先跳过证明；以后都先画图", "先画图"),
+        ("这题能不能慢点？以后都简洁一点！", "简洁一点"),
+        ("Skip proof this time. Always use examples.", "use examples"),
+        ("Python 3.12 这题用列表；以后都用类型标注", "用类型标注"),
+        ("这次先用中文，以后都用英文", "用英文"),
+        ("这次先用中文，以后都用英文", "以后都用英文"),
+        ("这次和以后都一步步来", "一步步来"),
+        ("这次和以后都一步步来", "这次和以后都一步步来"),
+        ("这道题你一步一步来，每步等我回答，以后也一直这样", "每步等我回答"),
+        ("这题先用图，每次都先给图", "先给图"),
+    ]
+    for user_text, quote in kept_cases:
+        result = validate_analysis(
+            {"observations": [observation("preference", "方式", "偏好", quote)]},
+            user_text, None, [],
+        )
+        assert len(result["observations"]) == 1, f"should keep {quote!r} in {user_text!r}"
+
+    dropped_cases = [
+        ("这道题你一步一步来，每步等我回答。以后都用中文讲", "每步等我回答"),
+        ("这道题你一步一步来\n以后都用中文讲", "一步一步来"),
+        ("这题先跳过证明；以后都先画图", "跳过证明"),
+        ("这题能不能慢点？以后都简洁一点！", "慢点"),
+        ("Skip proof this time. Always use examples.", "Skip proof"),
+        ("Python 3.12 这题用列表；以后都用类型标注", "用列表"),
+        ("这次先用中文，以后都用英文", "先用中文"),
+        ("这次先用中文，以后都用英文", "这次先用中文"),
+    ]
+    for user_text, quote in dropped_cases:
+        result = validate_analysis(
+            {"observations": [observation("preference", "方式", "偏好", quote)]},
+            user_text, None, [],
+        )
+        assert result["observations"] == [], f"should drop {quote!r} in {user_text!r}"
+
+
+def test_transient_preference_handles_multiple_occurrences_and_whitespace_norm():
+    # 空白与全角归一化
+    normalized = validate_analysis(
+        {"observations": [observation("preference", "节奏", "偏好", "每步 等我回答")]},
+        "这道题\t一步一步来，每步  等我回答", None, [],
+    )
+    assert normalized["observations"] == []
+
+    # 同一 quote 出现两次，一次在一次性句子里，一次在长期句子里 -> 保留
+    mixed = validate_analysis(
+        {"observations": [observation("preference", "节奏", "偏好", "每步等我回答")]},
+        "这道题你一步一步来，每步等我回答。以后讲递归也每步等我回答。", None, [],
+    )
+    assert len(mixed["observations"]) == 1
+
+    # 同一 quote 出现两次，两次都在一次性句子里 -> 丢弃
+    both_transient = validate_analysis(
+        {"observations": [observation("preference", "节奏", "偏好", "每步等我回答")]},
+        "这道题先这样，每步等我回答。这题也是，每步等我回答。", None, [],
+    )
+    assert both_transient["observations"] == []
+
+    # 同一句两个逗号分句里重复出现：一次在一次性分句，一次在长期分句 -> 保留
+    same_sentence = validate_analysis(
+        {"observations": [observation("preference", "语言", "偏好", "用中文")]},
+        "这次先用中文，以后都用中文", None, [],
+    )
+    assert len(same_sentence["observations"]) == 1
+
+
+def test_inferred_preference_skips_transient_sentence_filter():
+    result = validate_analysis(
+        {"observations": [observation("preference", "方式", "偏好", "这次观察到反复要求例子", source="inferred")]},
+        "这道题你一步一步来，每步等我回答", None, [],
+    )
+    assert len(result["observations"]) == 1 and result["observations"][0]["source"] == "inferred"
+
+
+def test_profile_ops_filters_transient_learning_preferences():
+    # 空间内带 evidence：一次性要求被拦，另一句长期偏好保留
+    in_space = validate_analysis(
+        {"profile_ops": [
+            {"scope": "global", "layer": "学习偏好", "content": "每步等我回答", "evidence": "每步等我回答"},
+            {"scope": "global", "layer": "学习偏好", "content": "用中文讲", "evidence": "用中文讲"},
+        ]},
+        "这道题你一步一步来，每步等我回答。以后都用中文讲", None, [], in_space=True,
+    )
+    assert in_space["profile_ops"] == [{"layer": "学习偏好", "content": "用中文讲"}]
+
+    # 空间外带 evidence
+    with_ev = validate_analysis(
+        {"profile_ops": [
+            {"layer": "学习偏好", "content": "每步等我回答", "evidence": "每步等我回答"},
+        ]},
+        "这道题你一步一步来，每步等我回答", None, [], in_space=False,
+    )
+    assert with_ev["profile_ops"] == []
+
+    # 空间外无 evidence：单句一次性消息被拦
+    single_no_ev = validate_analysis(
+        {"profile_ops": [{"layer": "学习偏好", "content": "希望每步等用户回答"}]},
+        "这道题你一步一步来，每步等我回答", None, [], in_space=False,
+    )
+    assert single_no_ev["profile_ops"] == []
+
+    # 空间外无 evidence：多句时仅拦截 content 自身含一次性标记的条目，不误伤另一句长期偏好
+    multi_no_ev = validate_analysis(
+        {"profile_ops": [
+            {"layer": "学习偏好", "content": "这次一步一步来"},
+            {"layer": "学习偏好", "content": "用中文讲"},
+        ]},
+        "这道题你一步一步来。以后都用中文讲", None, [], in_space=False,
+    )
+    assert multi_no_ev["profile_ops"] == [{"layer": "学习偏好", "content": "用中文讲"}]
+
+    # 非偏好层（关于我）不因同句有一次性要求被误删
+    about_me = validate_analysis(
+        {"profile_ops": [
+            {"scope": "global", "layer": "关于我", "content": "先验技能：C 语言", "evidence": "我大一学过 C 语言"},
+        ]},
+        "我大一学过 C 语言，这道题先用 C 写", None, [], in_space=True,
+    )
+    assert about_me["profile_ops"] == [{"layer": "关于我", "content": "先验技能：C 语言"}]
+
+
+def test_difficulty_wording_in_another_clause_does_not_rescue_one_off_request():
+    def kept(evidence, message):
+        result = validate_analysis(
+            {"profile_ops": [{"layer": "学习偏好", "content": evidence, "evidence": evidence}]},
+            message, None, [], in_space=False,
+        )
+        return bool(result["profile_ops"])
+
+    assert not kept("每步等我回答", "这道题我一直没想通，先一步一步来，每步等我回答")
+    assert not kept("先用小例子讲", "这次我一直卡在边界条件，先用小例子讲")
+    assert not kept("go step by step", "For this problem, I'm always mixing up front and rear, please go step by step")
+    # 多句消息也能靠原话定位到所在的句子
+    assert not kept("每步等我回答", "这道题你一步一步来，每步等我回答。谢谢！")
+    # 模型把原话改写了，单句消息仍按整句判断
+    assert not kept("每步都等我回答", "这道题你一步一步来，每步等我回答")
+    assert kept("我一直喜欢先看例子", "这道题好难，我一直喜欢先看例子")

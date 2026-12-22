@@ -120,7 +120,7 @@ def create_app(settings: Settings | None = None, chat_model: ChatModel | None = 
     from app.chat.plan_router import plan_router; app.include_router(plan_router(chat_store))
     from app.chat.quizzes import quiz_router; app.include_router(quiz_router(chat_store, chat_service))
     from app.chat.playgrounds import playground_router; app.include_router(playground_router(chat_store))
-    app.include_router(agenda_router(chat_store, chat))
+    app.include_router(agenda_router(chat_store, chat_service.default_model))
     app.include_router(subject_router(chat_store, chat_service, library=library))
     app.include_router(profile_router(profile_store, chat_store, chat_service.write_curated))
     app.include_router(sandbox_router(allowed_origins=settings.cors_origins))

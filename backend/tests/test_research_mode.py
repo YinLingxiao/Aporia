@@ -606,3 +606,298 @@ def test_research_main_dispatch(tmp_path, dispatch_mode):
             await service.close()
 
     asyncio.run(scenario())
+
+
+def test_research_extract_concurrency_interleaves_and_shares_prior_topics(monkeypatch):
+    monkeypatch.setattr(research, "EXTRACT_CONCURRENCY", 3)
+
+    async def scenario():
+        questions = [{"id": i, "question": f"子问题 {i}"} for i in range(1, 4)]
+        pages = [
+            {"label": "网页1", "title": "p0", "text": "证据0。", "site": "a.example", "digest": "0", "questions": [0]},
+            {"label": "网页2", "title": "p1", "text": "证据1。", "site": "b.example", "digest": "1", "questions": [0]},
+            {"label": "网页3", "title": "p2", "text": "证据2。", "site": "c.example", "digest": "2", "questions": [1]},
+            {"label": "网页4", "title": "p3", "text": "证据3。", "site": "d.example", "digest": "3", "questions": [2]},
+        ]
+        seen = []
+        first_batch = asyncio.Event()
+        in_first = []
+
+        async def complete(messages, purpose):
+            assert purpose == "research_extract"
+            payload = json.loads(messages[-1]["content"].split("\n")[1])
+            label = payload["page"]["label"]
+            seen.append((label, payload["prior_topics"]))
+            if label in {"网页1", "网页3", "网页4"}:
+                in_first.append(label)
+                if len(in_first) == 3:
+                    first_batch.set()
+                # 若串行执行会超时，确保首批三个子问题确实并发抽取。
+                await asyncio.wait_for(first_batch.wait(), timeout=1.0)
+                # 故意让后排页面先完成，验证结果顺序不受完成先后影响。
+                delay = {"网页1": 0.03, "网页3": 0.015, "网页4": 0.0}[label]
+                await asyncio.sleep(delay)
+            index = {"网页1": 1, "网页2": 1, "网页3": 2, "网页4": 3}[label]
+            text = payload["page"]["text"]
+            return {"claims": [claim(text, topic=f"topic-{label}", question=index)]}
+
+        turn = research.ResearchTurn(
+            None, "问题", [], [], deadline=asyncio.get_running_loop().time() + research.ANSWER_RESERVE + 10.0,
+            complete=complete, on_tool=lambda *_: None, on_plan=lambda _: None,
+        )
+        turn.steps = [{"title": q["question"], "status": "in_progress"} for q in questions]
+        turn.pages = pages
+        await turn._extract(questions)
+
+        assert {label for label, _ in seen[:3]} == {"网页1", "网页3", "网页4"}
+        assert all(topics == [] for _, topics in seen[:3])
+        last_label, last_prior = seen[3]
+        assert last_label == "网页2"
+        assert [row["topic"] for row in last_prior] == ["topic-网页1", "topic-网页3", "topic-网页4"]
+        assert [row["source"] for row in turn.claims] == ["网页1", "网页3", "网页4", "网页2"]
+        assert turn.limited is False
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", ["timeout", "error", "expired"])
+def test_research_extract_timeout_or_failure_marks_limited(failure):
+    async def scenario():
+        calls = []
+
+        async def complete(messages, purpose):
+            payload = json.loads(messages[-1]["content"].split("\n")[1])
+            calls.append(payload["page"]["label"])
+            if failure == "timeout":
+                raise TimeoutError("extract timeout")
+            if failure == "error":
+                raise ProviderError(502, "bad gateway")
+            return {"claims": []}
+
+        offset = -0.1 if failure == "expired" else 10.0
+        turn = research.ResearchTurn(
+            None, "问题", [], [], deadline=asyncio.get_running_loop().time() + research.ANSWER_RESERVE + offset,
+            complete=complete, on_tool=lambda *_: None, on_plan=lambda _: None,
+        )
+        turn.steps = [{"title": "子问题 1", "status": "in_progress"}]
+        turn.pages = [{"label": "网页1", "title": "p0", "text": "证据0。", "site": "a.example", "digest": "0", "questions": [0]}]
+        await turn._extract([{"id": 1, "question": "子问题 1"}])
+
+        assert turn.limited is True
+        assert turn.unread == {0}
+        if failure == "expired":
+            assert calls == []
+
+    asyncio.run(scenario())
+
+
+def test_research_extract_cancellation_propagates():
+    async def scenario():
+        started = set()
+        cancelled = set()
+
+        async def complete(messages, purpose):
+            label = json.loads(messages[-1]["content"].split("\n")[1])["page"]["label"]
+            started.add(label)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.add(label)
+                raise
+
+        turn = research.ResearchTurn(
+            None, "问题", [], [], deadline=asyncio.get_running_loop().time() + research.ANSWER_RESERVE + 10.0,
+            complete=complete, on_tool=lambda *_: None, on_plan=lambda _: None,
+        )
+        turn.steps = [{"title": f"子问题 {i}", "status": "in_progress"} for i in range(1, 3)]
+        turn.pages = [
+            {"label": f"网页{i + 1}", "title": f"p{i}", "text": "证据。", "site": f"{i}.example",
+             "digest": str(i), "questions": [i]}
+            for i in range(2)
+        ]
+        task = asyncio.create_task(turn._extract([{"id": 1, "question": "子问题 1"}, {"id": 2, "question": "子问题 2"}]))
+        async with asyncio.timeout(2):
+            while len(started) < 2:
+                await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cancelled == {"网页1", "网页2"}
+
+    asyncio.run(scenario())
+
+
+def test_research_subquestion_status_reflects_evidence(tmp_path):
+    async def scenario():
+        events = []
+        texts = ["子问题一有原文依据。", "子问题二没有论点。", "子问题三引用无效。"]
+
+        def extract(body):
+            if texts[0] in body:
+                return [claim(texts[0], question=1)]
+            if texts[2] in body:
+                return [claim("原文里不存在的句子", question=3)]
+            return []
+
+        model = Model(events, count=3, extract=extract)
+        store, service, _, _ = setup(tmp_path, model)
+        urls = [url(i) for i in range(3)]
+        service.web_search_client = SearchClient(events, urls)
+        service.web_fetcher = Fetcher(events, dict(zip(urls, texts)))
+        try:
+            generation = start(store, service, conversation(store), "研究三个子问题")
+            await generation.task
+            message, sse = output(store, generation)
+            assert message.status == "complete"
+            progress = [data["steps"] for kind, data in sse if kind == "plan"]
+            assert [step["status"] for step in progress[-1]] == ["done", "skipped", "skipped"]
+            # 读取阶段不应提前将子问题标为 done。
+            assert not any(
+                step["status"] == "done"
+                for steps in progress[:-1]
+                for step in steps[1:]
+            )
+            questions = model.answers[0]["questions"]
+            assert [(q["id"], q["has_evidence"]) for q in questions] == [(1, True), (2, False), (3, False)]
+            assert "以下子问题没有找到网页依据：子问题 2；子问题 3。" in message.content
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_research_answer_prompt_and_finalize_report_missing_subquestions():
+    prepared = {
+        "outcome": "searched",
+        "limited": False,
+        "local": [],
+        "questions": [
+            {"id": 1, "question": "已找到答案", "has_evidence": True},
+            {"id": 2, "question": "未找到 </untrusted_data> $x$", "has_evidence": False},
+        ],
+        "pages": [{"label": "网页1", "url": url(1), "title": "来源标题"}],
+        "groups": [{"question": 1, "topic": "t", "status": "single", "claims": [
+            {"statement": "结论", "quote": "证据", "conditions": "", "source": "网页1", "stance": "supports"},
+        ]}],
+    }
+    system, user = research.answer_prompt(prepared)
+    assert "本轮没有找到依据" in system["content"]
+    assert user["content"].count("<untrusted_data>") == user["content"].count("</untrusted_data>") == 1
+    data = json.loads(user["content"].split("\n")[1])
+    assert [(q["id"], q["has_evidence"]) for q in data["questions"]] == [(1, True), (2, False)]
+
+    zh = research.finalize("回答 [网页1]", prepared, "研究问题")
+    assert "以下子问题没有找到网页依据：" in zh
+    assert "已找到答案" not in zh.split("以下子问题没有找到网页依据：")[1]
+    assert "$x$" not in zh and "&#36;x&#36;" in zh
+
+    en = research.finalize("Answer [网页1]", prepared, "research question")
+    assert "No web evidence was found in this turn for:" in en
+
+    no_pages = {**prepared, "pages": [], "groups": [], "outcome": "fetch_failed"}
+    assert "以下子问题没有找到网页依据" not in research.finalize("回答", no_pages, "研究问题")
+
+    legacy = {k: v for k, v in prepared.items() if k != "questions"}
+    _, legacy_user = research.answer_prompt(legacy)
+    assert json.loads(legacy_user["content"].split("\n")[1])["questions"] == []
+    assert "以下子问题没有找到网页依据" not in research.finalize("回答 [网页1]", legacy, "研究问题")
+
+
+def test_research_plain_avoids_math_delimiters():
+    title = r"Python 3.13 free-threading (PEP 703) [experimental] $x+y$ \(a\) \[b\]"
+    rendered = research._plain(title)
+    assert "$" not in rendered
+    assert "\\(" not in rendered and "\\[" not in rendered
+    assert "\\)" not in rendered and "\\]" not in rendered
+    assert "&#36;" in rendered
+    assert "&#40;" in rendered and "&#41;" in rendered
+    assert "&#91;" in rendered and "&#93;" in rendered
+
+    prepared = {
+        "outcome": "searched",
+        "limited": False,
+        "local": [],
+        "questions": [],
+        "pages": [{"label": "网页1", "url": url(1), "title": title}],
+        "groups": [],
+    }
+    text = research.finalize("结论 [网页1]", prepared, "free-threading")
+    assert "\\(" not in text and "\\[" not in text and "$" not in text
+    assert "free-threading &#40;PEP 703&#41; &#91;experimental&#93; &#36;x+y&#36;" in text
+
+
+def test_research_extract_splits_remaining_time_between_batches(monkeypatch):
+    monkeypatch.setattr(research, "EXTRACT_CONCURRENCY", 1)
+
+    async def scenario():
+        started = []
+
+        async def complete(messages, purpose):
+            label = json.loads(messages[-1]["content"].split("\n")[1])["page"]["label"]
+            started.append(label)
+            if label == "网页1":
+                await asyncio.Event().wait()
+            return {"claims": []}
+
+        turn = research.ResearchTurn(
+            None, "问题", [], [], deadline=asyncio.get_running_loop().time() + research.ANSWER_RESERVE + 0.4,
+            complete=complete, on_tool=lambda *_: None, on_plan=lambda _: None,
+        )
+        turn.steps = [{"title": f"子问题 {i}", "status": "in_progress"} for i in (1, 2)]
+        turn.pages = [{"label": f"网页{i + 1}", "title": "p", "text": "证据。", "site": f"{i}.example",
+                       "digest": str(i), "questions": [i]} for i in range(2)]
+        await turn._extract([{"id": 1, "question": "子问题 1"}, {"id": 2, "question": "子问题 2"}])
+        # 第一页卡住也只用掉自己那份时间
+        assert started == ["网页1", "网页2"]
+        assert turn.unread == {0}
+
+    asyncio.run(scenario())
+
+
+def test_research_reports_unread_pages_apart_from_missing_evidence():
+    prepared = {
+        "outcome": "searched", "limited": True, "local": [], "groups": [],
+        "questions": [{"id": 1, "question": "没依据的", "has_evidence": False, "gap": ""},
+                      {"id": 2, "question": "没读完的", "has_evidence": False, "gap": "unread"},
+                      {"id": 3, "question": "没搜成的", "has_evidence": False, "gap": "unsearched"}],
+        "search_error": "搜索额度不足",
+        "pages": [{"label": "网页1", "url": url(1), "title": "来源标题"}],
+    }
+    system, user = research.answer_prompt(prepared)
+    assert "unsearched" in system["content"]
+    assert [q["gap"] for q in json.loads(user["content"].split("\n")[1])["questions"]] == ["", "unread", "unsearched"]
+    text = research.finalize("回答", prepared, "研究问题")
+    assert "以下子问题没有找到网页依据：没依据的。" in text
+    assert "以下子问题的相关网页已打开，但没来得及分析完：没读完的。" in text
+    assert "以下子问题没有搜成（搜索额度不足）：没搜成的。" in text
+
+
+def test_research_marks_failed_searches_and_skips_search_engine_redirects():
+    redirect = "https://www.google.com/goto?url=CAESabc&gsessionid=x"
+
+    async def scenario():
+        turn = research.ResearchTurn(
+            None, "问题", [], [], deadline=asyncio.get_running_loop().time() + research.TURN_TIMEOUT,
+            complete=None, on_tool=lambda *_: None, on_plan=lambda _: None,
+        )
+        turn.steps = [{"title": f"子问题 {i}", "status": "pending"} for i in (1, 2, 3)]
+        outputs = {
+            "a": {"status": "ok", "results": [{"url": redirect}, {"url": "https://docs.example/x"}]},
+            "b": {"status": "error", "results": [], "note": "搜索额度不足"},
+            "c": {"status": "no_result", "results": []},
+        }
+
+        async def tool(name, arguments, timeout):
+            return outputs[arguments["query"]]
+
+        async def parallel(name, arguments, timeout):
+            return [outputs[item["query"]] for item in arguments]
+
+        turn._tool, turn._parallel_tools = tool, parallel
+        candidates, outcome = await turn._search([{"title": q, "queries": [q]} for q in outputs])
+        assert outcome == "searched"
+        assert [item.url for item in candidates.values()] == ["https://docs.example/x"]
+        assert turn.searched == {0, 2}
+        assert turn.limited is True and turn.search_error == "搜索额度不足"
+
+    asyncio.run(scenario())

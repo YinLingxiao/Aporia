@@ -6,6 +6,13 @@ const fs = require("fs");
 const net = require("net");
 const path = require("path");
 const { windowChromeOptions, applyWindowTheme } = require("./window-chrome");
+const {
+  MIN_WIDTH,
+  MIN_HEIGHT,
+  loadWindowState,
+  saveWindowState,
+  createWindowStateController,
+} = require("./window-state");
 const { createStartup } = require("./startup");
 const { attachZoom } = require("./zoom");
 const { resetLegacyData } = require("./dataReset");
@@ -21,6 +28,7 @@ const PREFERRED_PORT = 38617;
 let backend = null;
 let stopping = false;
 let mainWindow = null;
+let windowState = null;
 let startup = null;
 let quickWindow = null;
 let quickShortcut = null;
@@ -75,6 +83,10 @@ function portFile() {
 
 function settingsFile() {
   return path.join(app.getPath("userData"), "desktop-settings.json");
+}
+
+function windowStateFile() {
+  return path.join(app.getPath("userData"), "window-state.json");
 }
 
 function lastPort() {
@@ -399,6 +411,10 @@ function displayShortcut() {
 function showMain() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
+  // --hidden 启动时不在创建阶段调用 maximize()，避免 Windows 把隐藏窗口提前显示出来。
+  if (windowState?.shouldMaximizeOnShow(mainWindow.isMaximized())) {
+    mainWindow.maximize();
+  }
   mainWindow.show();
   mainWindow.focus();
 }
@@ -426,6 +442,7 @@ function notifyBackgroundOnce() {
 
 function hideMainToTray() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  windowState?.captureAndFlush(mainWindow);
   mainWindow.hide();
   notifyBackgroundOnce();
 }
@@ -557,11 +574,19 @@ function openInDefaultBrowser(url) {
 }
 
 function createMainWindow() {
+  const initialState = loadWindowState(windowStateFile(), { fs, displays: screen.getAllDisplays() });
+  windowState = createWindowStateController({
+    state: initialState,
+    onSave: (next) => saveWindowState(windowStateFile(), next, { fs, path }),
+  });
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 900,
-    minHeight: 600,
+    width: initialState.width,
+    height: initialState.height,
+    ...(Number.isInteger(initialState.x) && Number.isInteger(initialState.y)
+      ? { x: initialState.x, y: initialState.y }
+      : {}),
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
     show: false,
     title: "Aporia",
     icon: path.join(__dirname, "icon.ico"),
@@ -576,6 +601,7 @@ function createMainWindow() {
       backgroundThrottling: false,
     },
   });
+  windowState.attach(mainWindow);
   attachZoom(mainWindow.webContents);
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     openInDefaultBrowser(url);
@@ -594,6 +620,8 @@ function createMainWindow() {
     hideMainToTray();
   });
   mainWindow.on("closed", () => {
+    windowState?.dispose();
+    windowState = null;
     startup?.dispose();
     startup = null;
     mainWindow = null;
@@ -698,6 +726,7 @@ if (!app.requestSingleInstanceLock()) {
 app.on("before-quit", (event) => {
   if (updater?.handleBeforeQuit(event)) return;
   quitting = true;
+  windowState?.captureAndFlush(mainWindow);
   startup?.dispose();
   startup = null;
   if (quickWindow && !quickWindow.isDestroyed()) quickWindow.destroy();

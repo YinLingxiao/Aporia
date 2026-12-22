@@ -268,7 +268,8 @@ export function AgendaPage(props: AgendaPageProps) {
     try {
       const blob = await agendaApi.exportIcs({ status: "open", subjectId: spaceId });
       download(blob, "aporia-agenda.ics");
-      onNotify({ tone: "success", title: tx("已导出 {name}", { name: "aporia-agenda.ics" }) });
+      // 浏览器与 Electron 保存对话框都拿不到确认结果，避免在保存前声称已完成
+      onNotify({ tone: "info", title: tx("日程文件 {name} 已生成，请选择保存位置", { name: "aporia-agenda.ics" }) });
     } catch (cause) {
       onNotify({ tone: "error", title: cause instanceof Error ? cause.message : tx("导出失败") });
     } finally {

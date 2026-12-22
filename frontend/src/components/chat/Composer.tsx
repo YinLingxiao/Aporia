@@ -157,12 +157,20 @@ const MAX_HEIGHT = 220;
 const GHOST_CACHE = new Map<string, string>();
 
 /** 0ms 本地启发式追问生成（在后端 LLM 预测返回前立即提供上下文相关的第一人称灰字补全） */
-function deriveInstantSuggestion(messages?: ChatMessage[]): string {
+export function deriveInstantSuggestion(messages?: ChatMessage[]): string {
   if (!messages || messages.length === 0) return "";
   const last = messages[messages.length - 1];
   if (!last || last.role !== "assistant" || last.status !== "complete") return "";
   const raw = (last.content || "").trim();
   if (!raw) return "";
+
+  const stripped = raw
+    .replace(/```[\s\S]*?(?:```|$)/g, "")
+    .replace(/`[^`\n]*`/g, "")
+    .replace(/[#>*_`~]/g, "")
+    .trim();
+  // AI 可能在等学习者作答：这里不抢着填，由后端判断后给出不含答案的建议
+  if (/"type"\s*:\s*"(?:micro_quiz|code_playground)"/.test(raw) || /[？?]/.test(stripped.slice(-400))) return "";
 
   if (last.threadProposals && last.threadProposals.some((p) => !p.threadId)) {
     return "那就按你规划的支线路线推进，我们先从第一个方向开始拆解，结合具体例子讲讲。";
@@ -174,30 +182,19 @@ function deriveInstantSuggestion(messages?: ChatMessage[]): string {
     if (raw.includes('"comparison_matrix"')) {
       return "对比表很清楚，那就顺着这几者的核心区别，带我看看实际应用中最容易踩的坑有哪些？";
     }
-    if (raw.includes('"micro_quiz"')) {
-      return "我已经完成了上面的随堂微测，请结合这道题考察的易错点再带我往深处推进一层。";
-    }
   }
 
-  const stripped = raw
-    .replace(/```[\s\S]*?```/g, "")
-    .replace(/[#>*_`~]/g, "")
-    .trim();
   const paragraphs = stripped
     .split(/\n+/)
     .map((line) => line.trim())
     .filter((line) => line.length >= 6);
   const tail = paragraphs[paragraphs.length - 1] || "";
 
-  // 若结尾包含「先看 A 还是 B」或「第一轮 / 第一步」等建议
-  const choiceMatch = tail.match(/(?:先从|先看|先聊|先讲|比如|例如)([^，。！？?；\n]{3,24})/);
+  // 仅匹配明确的推进建议，避免「比如/例如」在讲解或提问中被误判为选题分支
+  const choiceMatch = tail.match(/(?:先从|先看|先聊|先讲)([^，。！？?；\n]{3,24})/);
   if (choiceMatch?.[1]) {
     const topic = choiceMatch[1].replace(/^[「『"“]|["”』」]$/g, "").trim();
     return `那就按你说的来，我们先从「${topic}」开始，结合具体例子深入讲讲，然后再出题考我。`;
-  }
-
-  if (/[？?]$/.test(tail)) {
-    return "我目前的初步理解还不够扎实，请你先用一个直观的例子帮我搭个框架，再一步步引导我推导。";
   }
 
   return "那就按你说的思路往下推进，结合具体例子把核心机制展开讲讲，顺便出个小问题检验我。";
