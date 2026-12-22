@@ -23,7 +23,7 @@ const EFFORTS: Array<{ id: Effort; label: string }> = [
 ];
 
 export function ModelsPane({
-  source, health, modelSignal, modelError, onCheckHealth, onConfigChange,
+  source, health, modelSignal, modelError, onCheckHealth, onConfigChange, onTestModel,
 }: ModelsPaneProps) {
   return (
     <div className={styles.pageGroups}>
@@ -35,6 +35,7 @@ export function ModelsPane({
         setupError={modelError}
         onCheckHealth={onCheckHealth}
         onConfigChange={onConfigChange}
+        onTestModel={onTestModel}
         extraRows={<EffortRow />}
       />
       <ServiceModelsSection />

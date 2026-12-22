@@ -85,6 +85,8 @@ export interface BreakdownRequest {
   subjectId?: string | null;
   deadlineDate?: string | null;
   today: string;
+  /** 本地当前时刻 YYYY-MM-DDTHH:MM，后端用它避开已经过去的时间 */
+  now?: string | null;
 }
 
 export interface BreakdownDraft {

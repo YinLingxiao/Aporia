@@ -160,6 +160,8 @@ export function SubjectPage({
   const [threads, setThreads] = useState<ConversationSummary[]>([]);
   const [usage, setUsage] = useState<SpaceUsage | null>(null);
   const [menu, setMenu] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [resolveFor, setResolveFor] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ title: string; summary: string; takeaways: string } | null>(null);
@@ -192,6 +194,30 @@ export function SubjectPage({
     window.addEventListener(GUIDES_RESET_EVENT, sync);
     return () => window.removeEventListener(GUIDES_RESET_EVENT, sync);
   }, [subject.id, userId]);
+
+  useEffect(() => {
+    if (!menu || typeof document === "undefined") return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && !menuRef.current?.contains(target) && !menuButtonRef.current?.contains(target)) {
+        setMenu(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMenu(false);
+        menuButtonRef.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [menu]);
 
   const restoredSubjectId = useRef<string | null>(null);
   useEffect(() => {
@@ -564,6 +590,7 @@ export function SubjectPage({
               <Settings size={15} />
             </button>
             <button
+              ref={menuButtonRef}
               type="button"
               className={styles.icon}
               aria-label={t("space.moreActions")}
@@ -575,7 +602,7 @@ export function SubjectPage({
             </button>
           </div>
           {menu && (
-            <div className={styles.menu}>
+            <div ref={menuRef} className={styles.menu}>
               <button type="button" onClick={() => { setMenu(false); onEdit(); }}>{t("space.editSpaceShort")}</button>
               <button type="button" className={styles.danger} onClick={() => { setMenu(false); setConfirmDelete(true); }}>{t("space.deleteSpace")}</button>
             </div>
@@ -814,9 +841,9 @@ export function SubjectPage({
                 <strong className={styles.crumbCurrent} title={threadSummary?.title ?? tx("支线")}>
                   {threadSummary?.title ?? tx("支线")}
                 </strong>
-                {threadSummary?.executionStatus && (
+                {threadSummary && threadStatusLabel(threadSummary) && (
                   <span className={styles.crumbStatus} role="status">
-                    {tx(executionLabel[threadSummary.executionStatus])}
+                    {tx(threadStatusLabel(threadSummary)!)}
                   </span>
                 )}
               </div>
@@ -1096,6 +1123,12 @@ export function SubjectPage({
 
 const executionLabel = { queued: "已排队", working: "正在执行", waiting: "等待你", idle: "本轮完成", failed: "执行失败", cancelled: "已停止" };
 
+function threadStatusLabel(thread: Pick<ConversationSummary, "executionStatus" | "threadStatus">): string | null {
+  if (thread.threadStatus === "resolved") return "已解决";
+  if (thread.executionStatus) return executionLabel[thread.executionStatus];
+  return null;
+}
+
 type RingKind = "idle" | "working" | "waiting" | "failed" | "done";
 
 function ringKind(status: ConversationSummary["executionStatus"], resolved: boolean): RingKind {
@@ -1185,7 +1218,8 @@ function ThreadList({
                 <span className={styles.groupCount}>{group.items.length}</span>
               </p>
               <ul className={styles.rowList}>{group.items.map((item) => {
-                const kind = ringKind(item.executionStatus, false);
+                const resolved = item.threadStatus === "resolved";
+                const kind = ringKind(item.executionStatus, resolved);
                 const running = kind === "working";
                 return (
                   <li key={item.id} className={styles.row}>
@@ -1196,8 +1230,8 @@ function ThreadList({
                         {item.preview && <span className={styles.rowSummary}>{plainText(item.preview)}</span>}
                       </span>
                       <span className={styles.rowMeta}>
-                        <span className={cx(styles.badge, styles[`badge_${item.executionStatus ?? "idle"}`])}>
-                          {item.executionStatus ? executionLabel[item.executionStatus] : "空闲"}
+                        <span className={cx(styles.badge, resolved ? styles.badge_done : styles[`badge_${item.executionStatus ?? "idle"}`])}>
+                          {threadStatusLabel(item) ?? "空闲"}
                         </span>
                         <span className={styles.rowTime}>{shortTime(item.updatedAt)}</span>
                       </span>

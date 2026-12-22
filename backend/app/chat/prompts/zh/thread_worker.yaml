@@ -32,7 +32,7 @@ search:
   heading: |-
     查资料的来源与顺序：
   on_hand: |-
-    - 先用手头的：turn_context.course_sources 里的用户资料（引用处原样使用 sources[].label）和对话里已有的内容，够用就不搜。
+    - 先用手头的：turn_context.course_sources 里的用户资料（引用处按 sources[].label 写成 [空间资料N] / [通用资料N]，带方括号）和对话里已有的内容，够用就不搜。
   problems: |-
     - 要真题、练习题：已开放 search_good_problems 时，用 load_skill 加载 problem_drill 并按流程搜题。已有本轮检索结果时直接使用；不要用 web_search 找题。
   web: |-

@@ -14,7 +14,7 @@ from app.agenda.ical import calendar
 from app.agenda.schemas import Batch, BreakdownRequest, Day, TaskCreate, TaskPatch
 
 
-def agenda_router(chat_store, model):
+def agenda_router(chat_store, default_model):
     router = APIRouter(prefix="/api/agenda", tags=["agenda"])
 
     @contextmanager
@@ -94,7 +94,8 @@ def agenda_router(chat_store, model):
                     "AND status!='resolved' ORDER BY updated_at DESC LIMIT 8", (student, body.subject_id)).fetchall()
                 context = {"name": space["name"], "goal": space["goal"],
                            "weak_points": [row["topic"] for row in weak]}
-        return await build(model, body, context)
+        # 每次取当前默认模型：用户可能刚在设置里换过，不能用启动时那份
+        return await build(default_model(), body, context)
 
     @router.get("/export.ics")
     def export(status: Literal["open", "all"] = "open", subject_id: str | None = None):

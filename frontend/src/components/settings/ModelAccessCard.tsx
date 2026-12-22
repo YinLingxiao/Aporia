@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CircleCheck, Cpu, Plus, RefreshCw, TriangleAlert } from "lucide-react";
 import { useI18n } from "@/components/LanguageProvider";
 import type { HealthState } from "@/lib/types";
@@ -20,9 +20,9 @@ import { ProviderList } from "./ProviderList";
 import { SettingsSelect } from "./SettingsSelect";
 import settings from "./Settings.module.css";
 import styles from "./ModelLibrary.module.css";
-import type { ModelSignal } from "./types";
+import type { ModelSignal, ModelTestResult } from "./types";
 
-export type { ModelSignal } from "./types";
+export type { ModelSignal, ModelTestResult } from "./types";
 
 const HEALTH_TEXT: Record<HealthState, string> = { checking: "检测中", online: "在线", offline: "离线" };
 
@@ -32,6 +32,7 @@ interface ModelAccessCardProps {
   signal: ModelSignal;
   onCheckHealth: () => void;
   onConfigChange: (config: AIConfigStatus, saved: boolean) => void;
+  onTestModel?: () => Promise<ModelTestResult>;
   setupError?: string;
   plain?: boolean;
   client?: ModelLibraryClient;
@@ -76,7 +77,7 @@ function statusOf(providers: ProviderPublic[], key: string | null): AIConfigStat
 }
 
 export function ModelAccessCard({
-  source, health, signal, onCheckHealth, onConfigChange, plain = false, client, setupError = "", extraRows,
+  source, health, signal, onCheckHealth, onConfigChange, onTestModel, plain = false, client, setupError = "", extraRows,
 }: ModelAccessCardProps) {
   const { tx } = useI18n();
   const fieldId = useId();
@@ -89,9 +90,19 @@ export function ModelAccessCard({
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editor, setEditor] = useState<string | null | undefined>(undefined);
-  const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ tone: "pending" | "ok" | "error"; text: string } | null>(null);
+  const aliveRef = useRef(true);
+  const actionSeqRef = useRef(0);
 
-  const reload = useCallback(async (saved = false) => {
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      actionSeqRef.current += 1;
+    };
+  }, []);
+
+  const reload = useCallback(async (saved = false, suppressSaveEvent = false) => {
     const [nextProviders, nextCatalog, loadedDefault] = await Promise.all([
       library.listProviders(),
       library.listSelectableModels(),
@@ -108,7 +119,7 @@ export function ModelAccessCard({
     setCatalog(nextCatalog);
     setDefaultKey(nextDefault.key);
     const status = statusOf(nextProviders, nextDefault.key);
-    onConfigChange(status, saved || picked);
+    onConfigChange(status, suppressSaveEvent ? false : (saved || picked));
     return status;
   }, [library, onConfigChange]);
 
@@ -134,27 +145,74 @@ export function ModelAccessCard({
   const enabledProviders = providers.filter((p) => p.enabled).length;
 
   const run = async (action: () => Promise<void>) => {
+    const seq = ++actionSeqRef.current;
     setBusy(true);
     setNotice(null);
     try {
       await action();
     } catch (error: unknown) {
-      setNotice({ tone: "error", text: toApiError(error).message });
+      if (aliveRef.current && seq === actionSeqRef.current) {
+        setNotice({ tone: "error", text: toApiError(error).message });
+      }
     } finally {
-      setBusy(false);
+      if (aliveRef.current && seq === actionSeqRef.current) setBusy(false);
     }
   };
 
-  const saveAndTest = () => void run(async () => {
+  const saveAndTest = () => {
+    if (busy) return;
     const key = defaultKey && catalog.some((model) => model.key === defaultKey) ? defaultKey : catalog[0]?.key;
     if (!key) return;
-    if (key !== defaultKey) await library.setDefaultModel(key);
-    const status = await reload(true);
-    window.dispatchEvent(new Event(MODELS_CHANGED_EVENT));
-    setNotice(status.configured
-      ? { tone: "ok", text: tx("已保存默认模型，正在验证连接…") }
-      : { tone: "error", text: tx("默认模型还不可用。请确认服务商已启用，并且密钥或 ChatGPT 套餐已授权。") });
-  });
+    const seq = ++actionSeqRef.current;
+    setBusy(true);
+    setNotice({ tone: "pending", text: tx("正在验证连接…") });
+    void (async () => {
+      try {
+        if (key !== defaultKey) await library.setDefaultModel(key);
+        // 显式测试走 onTestModel，避免 reload 自动挑选默认模型时重复触发 onConfigChange(saved=true)。
+        const status = await reload(false, Boolean(onTestModel));
+        if (!aliveRef.current || seq !== actionSeqRef.current) return;
+        window.dispatchEvent(new Event(MODELS_CHANGED_EVENT));
+        if (!status.configured) {
+          setNotice({ tone: "error", text: tx("默认模型还不可用。请确认服务商已启用，并且密钥或 ChatGPT 套餐已授权。") });
+          return;
+        }
+        if (!onTestModel) {
+          setNotice({ tone: "ok", text: tx("已保存默认模型。") });
+          return;
+        }
+        const result = await onTestModel();
+        if (!aliveRef.current || seq !== actionSeqRef.current) return;
+        if (result.stale) {
+          setNotice(null);
+        } else if (result.ok) {
+          setNotice({
+            tone: "ok",
+            text: result.model ? tx("连接正常：{model}。", { model: result.model }) : tx("连接正常。"),
+          });
+        } else {
+          setNotice({
+            tone: "error",
+            text: result.error || tx("无法确认模型连接，请检查后端是否启动、模型配置是否可用，然后重试。"),
+          });
+        }
+      } catch (error: unknown) {
+        if (!aliveRef.current || seq !== actionSeqRef.current) return;
+        setNotice({ tone: "error", text: toApiError(error).message });
+      } finally {
+        if (aliveRef.current && seq === actionSeqRef.current) setBusy(false);
+      }
+    })();
+  };
+
+  // 只展示一条最新结果：避免测试失败时和 setupError / signal 同时出现重复报错。
+  const outcome = notice
+    ? notice
+    : setupError
+      ? { tone: "error" as const, text: setupError }
+      : signal.state === "unavailable"
+        ? { tone: "error" as const, text: signal.detail || tx("诊断时后端没有拿到有效的模型结果。") }
+        : null;
 
   const envHint = tx("在 {path} 设置 {flag} 并重启前端后，可在这里管理模型库。", { path: "\u0000", flag: "\u0001" });
 
@@ -286,22 +344,23 @@ export function ModelAccessCard({
                 </div>
               </div>
               {extraRows}
-              {signal.state === "unavailable" && (
-                <div className={styles.outcomeRow}>
-                  <p className={cx(styles.outcome, styles.bad)} role="status">
-                    <TriangleAlert size={14} aria-hidden />
-                    {signal.detail || tx("诊断时后端没有拿到有效的模型结果。")}
-                  </p>
-                </div>
-              )}
-              {(notice || setupError) && (
+              {outcome && (
                 <div className={styles.outcomeRow}>
                   <p
-                    className={cx(styles.outcome, notice?.tone === "ok" && !setupError ? styles.ok : styles.bad)}
-                    role={notice?.tone === "ok" && !setupError ? "status" : "alert"}
+                    className={cx(
+                      styles.outcome,
+                      outcome.tone === "ok" ? styles.ok : outcome.tone === "error" ? styles.bad : styles.note,
+                    )}
+                    role={outcome.tone === "error" ? "alert" : "status"}
                   >
-                    {notice?.tone === "ok" && !setupError ? <CircleCheck size={14} aria-hidden /> : <TriangleAlert size={14} aria-hidden />}
-                    {notice?.tone === "error" ? notice.text : setupError || notice?.text}
+                    {outcome.tone === "ok" ? (
+                      <CircleCheck size={14} aria-hidden />
+                    ) : outcome.tone === "pending" ? (
+                      <RefreshCw size={14} className={styles.spin} aria-hidden />
+                    ) : (
+                      <TriangleAlert size={14} aria-hidden />
+                    )}
+                    {outcome.text}
                   </p>
                 </div>
               )}

@@ -22,7 +22,7 @@ export const agendaPhrases: Record<string, string> = {
   "视图选项": "View options",
   "更多操作": "More actions",
   "导出到日历（.ics）": "Export to calendar (.ics)",
-  "已导出 {name}": "Exported {name}",
+  "日程文件 {name} 已生成，请选择保存位置": "Calendar file {name} is ready; choose where to save it",
   "导出失败": "Export failed",
   "正在加载日程": "Loading agenda",
   "日程加载失败": "Could not load the agenda",

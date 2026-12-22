@@ -74,3 +74,18 @@ test('AgendaPage 把 tx 传给所有会生成可见文案的 agendaModel 函数'
   }
   assert.match(source, /const heading = space \? space\.name : tx\(/, '页面标题应经过 tx');
 });
+
+test('导出 .ics 的提示文案中性且有英文翻译', () => {
+  const page = fs.readFileSync(path.join(__dirname, '../src/components/agenda/AgendaPage.tsx'), 'utf8');
+  assert.doesNotMatch(page, /已导出 \{name\}/, '未拿到保存确认前不应提示已导出');
+  assert.match(page, /日程文件 \{name\} 已生成，请选择保存位置/);
+  const phrases = fs.readFileSync(path.join(__dirname, '../src/lib/i18n/phrases-agenda.ts'), 'utf8');
+  assert.match(phrases, /"日程文件 \{name\} 已生成，请选择保存位置":\s*"[^"]+\{name\}[^"]+"/);
+});
+
+test('AI 拆解请求携带本地当前时间', () => {
+  const api = fs.readFileSync(path.join(__dirname, '../src/lib/agenda/api.ts'), 'utf8');
+  assert.match(api, /now: input\.now \?\? null/);
+  const dialog = fs.readFileSync(path.join(__dirname, '../src/components/agenda/AiBreakdownDialog.tsx'), 'utf8');
+  assert.match(dialog, /today:\s*now\.slice\(0,\s*10\),\s*now/);
+});

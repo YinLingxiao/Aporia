@@ -5,7 +5,7 @@ never touch another learner's tasks or invent ids that escape to the client.
 """
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -22,7 +22,7 @@ NAMES = {LIST_TOOL, ADD_TOOL, UPDATE_TOOL}
 _TASK_FIELDS = {
     "title": {"type": "string", "description": "具体可执行的任务，如「手推二叉树中序遍历 3 道」"},
     "scheduled_date": {"type": "string", "description": "计划哪天做，YYYY-MM-DD；按 turn_context.today 推算相对日期"},
-    "scheduled_start_at": {"type": "string", "description": "计划几点开始，本地时间 YYYY-MM-DDTHH:MM；不需要具体时刻就省略"},
+    "scheduled_start_at": {"type": "string", "description": "计划几点开始，本地时间 YYYY-MM-DDTHH:MM；不需要具体时刻就省略，当天不要安排已过去的时刻"},
     "duration_minutes": {"type": "integer", "description": "预计时长，5~720 分钟"},
     "reminder_minutes": {"type": ["integer", "null"], "enum": [0, 5, 10, 15, 30, 60, 120, 1440, None],
                          "description": "开始前提醒分钟数：0 准时，5/10/15/30/60/120/1440；null 清空提醒。仅有开始时间时生效"},
@@ -91,6 +91,11 @@ def _validated(model, data: dict):
         raise ToolError(f"{field} 无效：{problem.get('msg', '格式不对')}") from None
 
 
+def _now() -> datetime:
+    """本地当前时刻；单独抽出便于测试固定时间。"""
+    return datetime.now()
+
+
 def _task_input(raw: dict, subject_id: str | None) -> dict:
     data = {key: raw[key] for key in _TASK_FIELDS if raw.get(key) not in (None, "")}
     start = data.get("scheduled_start_at")
@@ -98,6 +103,17 @@ def _task_input(raw: dict, subject_id: str | None) -> dict:
         data["scheduled_date"] = start[:10]
     data.update(subject_id=subject_id, source="ai_breakdown")
     return _validated(TaskCreate, data).model_dump()
+
+
+def _clear_past_today_start(data: dict, current: datetime) -> str | None:
+    """用户可能补记过去日期的任务，只清掉「日期是今天且时刻已过」的开始时间。"""
+    start = data.get("scheduled_start_at")
+    today = current.date().isoformat()
+    now_hm = current.strftime("%Y-%m-%dT%H:%M")
+    if start and data.get("scheduled_date") == today and start < now_hm:
+        data["scheduled_start_at"] = None
+        return start
+    return None
 
 
 def run(name: str, arguments: dict, ctx) -> str:
@@ -121,7 +137,9 @@ def run(name: str, arguments: dict, ctx) -> str:
                 raw_tasks = arguments.get("tasks")
                 if not isinstance(raw_tasks, list) or not raw_tasks:
                     raise ToolError("tasks 必须是非空数组。")
+                current = _now()
                 children = [_task_input(item if isinstance(item, dict) else {}, subject_id) for item in raw_tasks[:12]]
+                cleared_starts = [(child["title"], _clear_past_today_start(child, current)) for child in children]
                 parent = None
                 title = str(arguments.get("parent_title") or "").strip()
                 if title:
@@ -131,11 +149,20 @@ def run(name: str, arguments: dict, ctx) -> str:
                     ))
                 created = [agenda.insert(db, student, {**child, "parent_id": parent["id"] if parent else None})
                            for child in children]
-                return json.dumps({
+                cleared = [
+                    {"id": task["id"], "title": task["title"], "original_start_at": original}
+                    for task, (_, original) in zip(created, cleared_starts)
+                    if original is not None
+                ]
+                result = {
                     "added": len(created) + (1 if parent else 0),
                     "parent": _brief(parent) if parent else None,
                     "tasks": [_brief(task) for task in created],
-                }, ensure_ascii=False)
+                }
+                if cleared:
+                    result["cleared_past_start_times"] = cleared
+                    result["note"] = "部分任务的开始时间早于今天当前时刻，已清空具体开始时间并保留今天日期；请在回复中如实说明，不要称已排到原时刻。"
+                return json.dumps(result, ensure_ascii=False)
 
             if name == UPDATE_TOOL:
                 task_id = str(arguments.get("task_id") or "")

@@ -638,8 +638,10 @@ function PptxView({ bytes, material, initialPage, quote, citationMode = false }:
     return () => observer.disconnect();
   }, [doc, failed, textView]);
 
-  const scale = doc ? clampPptxScale(stageWidth || 380, doc.width) : 1;
-  const frameDocument = useMemo(() => (doc ? pptxFrameDocument(doc.html, scale) : ""), [doc, scale]);
+  const scale = doc ? clampPptxScale(stageWidth, doc.width) : 1;
+  const frameDocument = useMemo(
+    () => (doc && stageWidth > 0 ? pptxFrameDocument(doc.html, scale) : ""), [doc, scale, stageWidth],
+  );
 
   if (failed) {
     return <ExtractedTextView material={material} initialPage={initialPage} quote={quote} citationMode={citationMode}
@@ -665,12 +667,17 @@ function PptxView({ bytes, material, initialPage, quote, citationMode = false }:
         {tx("幻灯片预览：文字、图片和形状按原位置渲染，复杂动画与部分字体可能和 PowerPoint 不同。")}
       </p>
       <div ref={stageRef} className={styles.pptxStage}>
-        <iframe
-          className={styles.pptxFrame}
-          sandbox=""
-          srcDoc={frameDocument}
-          title={tx("PowerPoint 预览")}
-        />
+        {/* Chromium 里沙箱 iframe 首次加载途中再改 srcdoc 会一直空白：量到宽度才渲染，缩放变了就换新的 iframe。
+            占位块和 iframe 等高，避免插入后才出现滚动条、宽度又变一次。 */}
+        {frameDocument ? (
+          <iframe
+            key={scale}
+            className={styles.pptxFrame}
+            sandbox=""
+            srcDoc={frameDocument}
+            title={tx("PowerPoint 预览")}
+          />
+        ) : <div className={styles.pptxFrame} aria-hidden />}
       </div>
       <div className={styles.fallbackActions}>
         <button type="button" className={styles.secondaryBtn} onClick={() => setTextView(true)}>

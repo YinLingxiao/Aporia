@@ -102,6 +102,8 @@ class BreakdownRequest(BaseModel):
     subject_id: str | None = None
     deadline_date: Day | None = None
     today: Day
+    # 可选的本地当前时刻（YYYY-MM-DDTHH:MM），缺省时保持既有只按日期兜底的行为
+    now: Start | None = None
 
     @model_validator(mode="after")
     def range_valid(self):

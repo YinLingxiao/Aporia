@@ -9,7 +9,7 @@ import type { AuthUser } from "@/lib/api/auth";
 import type { DataSource } from "@/lib/config";
 import type { HealthState } from "@/lib/types";
 import { cx } from "@/lib/cx";
-import { ModelAccessCard, type ModelSignal } from "../settings/ModelAccessCard";
+import { ModelAccessCard, type ModelSignal, type ModelTestResult } from "../settings/ModelAccessCard";
 import styles from "./Welcome.module.css";
 
 const NAME_MAX = 30;
@@ -25,6 +25,7 @@ interface WelcomeProps {
   error: string;
   onCheckHealth: () => void;
   onConfigChange: (config: AIConfigStatus, saved: boolean) => void;
+  onTestModel?: () => Promise<ModelTestResult>;
   onRename: (name: string) => Promise<void>;
   onUploadAvatar: (file: File) => Promise<void>;
   onRemoveAvatar: () => Promise<void>;
@@ -35,7 +36,7 @@ interface WelcomeProps {
 
 export function Welcome({
   user, source, health, modelSignal, modelConfigured, modelError = "", busy, error,
-  onCheckHealth, onConfigChange, onRename, onUploadAvatar, onRemoveAvatar,
+  onCheckHealth, onConfigChange, onTestModel, onRename, onUploadAvatar, onRemoveAvatar,
   onStartInterview, onDemo, onSkip,
 }: WelcomeProps) {
   const { tx } = useI18n();
@@ -212,6 +213,7 @@ export function Welcome({
                 setupError={modelError}
                 onCheckHealth={onCheckHealth}
                 onConfigChange={onConfigChange}
+                onTestModel={onTestModel}
               />
             </div>
 

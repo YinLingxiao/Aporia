@@ -65,6 +65,11 @@ test('escaped backslashes, empty bodies and plain text are untouched', () => {
   assert.equal(fix(''), '');
 });
 
+test('citation markers are untouched by math delimiter normalization', () => {
+  const sample = raw`设 \(L\) 行，依据[空间资料1]、【通用资料2】与空间资料3《讲义》：` + '\n\n' + raw`\[ x + 1 \]`;
+  assert.equal(fix(sample), '设 $L$ 行，依据[空间资料1]、【通用资料2】与空间资料3《讲义》：\n\n$$\nx + 1\n$$');
+});
+
 test('end to end: CJK bold and both math notations render', async () => {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
@@ -93,4 +98,17 @@ test('end to end: CJK bold and both math notations render', async () => {
   assert.equal((math.match(/class="katex"/g) || []).length, 3, '两个行内公式 + 公式块里的一个');
   assert.equal((math.match(/katex-display/g) || []).length, 1, '一个公式块');
   assert.ok(!/\\\(|\\\[/.test(math.replace(/<annotation[\s\S]*?<\/annotation>/g, '')), '不应残留未转换的 \\( \\[');
+});
+
+test('one-line previews decode the entities and escapes used in research answers', () => {
+  const ts = require('typescript');
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/lib/chat/space.ts'), 'utf8');
+  const mod = { exports: {} };
+  new Function('module', 'exports', 'require', ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText)(mod, mod.exports, () => ({ translate: () => '' }));
+  assert.equal(
+    mod.exports.plainText('- **Python 3\\.13** &#40;PEP 703&#41; &#91;experimental&#93; &#36;x&#36; `a_b`'),
+    'Python 3.13 (PEP 703) [experimental] $x$ ab',
+  );
 });

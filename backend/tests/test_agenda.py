@@ -274,6 +274,25 @@ def test_breakdown_unavailable_and_invalid_response(tmp_path, reply):
         assert listed(client) == []
 
 
+def test_breakdown_uses_the_model_configured_after_startup(tmp_path, monkeypatch):
+    used = []
+
+    async def complete_json(self, messages):
+        used.append(self.settings.llm_model)
+        return {"parent": {"title": "目标"}, "children": [{"title": "步骤"}]}
+
+    monkeypatch.setattr("app.agents.llm.ChatCompletionsChat.complete_json", complete_json)
+    with TestClient(create_app(isolated_settings(tmp_path)), client=("127.0.0.1", 50000)) as client:
+        provider = client.post("/api/models/providers", json={
+            "name": "本地", "preset": "custom", "base_url": "https://llm.test/v1", "auth_mode": "api_key", "api_key": "k",
+        }).json()
+        client.post(f"/api/models/providers/{provider['id']}/models", json={"id": "added-later", "name": "added-later"})
+        assert client.put("/api/models/default", json={"key": f"{provider['id']}/added-later"}).status_code == 200
+        response = client.post(BASE + "/breakdown", json={"goal": "学习", "today": "2026-10-21"})
+        assert response.status_code == 200, response.text
+    assert used == ["added-later"]
+
+
 def test_breakdown_drops_only_malformed_children(tmp_path):
     raw = {"parent": {"title": "期末"}, "children": [{"title": "好步骤", "scheduled_start_at": "2026-10-22T09:00"},
                                                      {"title": ""}, {"title": "也好", "priority": 9}]}
@@ -283,6 +302,37 @@ def test_breakdown_drops_only_malformed_children(tmp_path):
     children = response.json()["children"]
     assert [child["title"] for child in children] == ["好步骤"]
     assert children[0]["scheduled_date"] == "2026-10-22"
+
+
+def test_breakdown_clears_past_start_time_when_now_provided(tmp_path):
+    from app.agenda.breakdown import PROMPT
+    raw = {
+        "parent": {"title": "今晚计划", "scheduled_date": "2026-10-21", "scheduled_start_at": "2026-10-21T19:00"},
+        "children": [
+            {"title": "当天已过", "scheduled_date": "2026-10-21", "scheduled_start_at": "2026-10-21T19:00"},
+            {"title": "夹到当天仍已过", "scheduled_date": "2026-01-01", "scheduled_start_at": "2026-01-01T19:00"},
+            {"title": "当天未到", "scheduled_date": "2026-10-21", "scheduled_start_at": "2026-10-21T23:30"},
+            {"title": "次日早上", "scheduled_date": "2026-10-22", "scheduled_start_at": "2026-10-22T09:00"},
+        ],
+    }
+    model = FakeChat(analyses=[raw])
+    with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
+        response = client.post(BASE + "/breakdown", json={
+            "goal": "复习栈", "today": "2026-10-21", "now": "2026-10-21T23:11",
+        })
+        assert response.status_code == 200, response.text
+        draft = response.json()
+        assert draft["parent"]["scheduled_date"] == "2026-10-21"
+        assert draft["parent"]["scheduled_start_at"] is None
+        by_title = {item["title"]: item for item in draft["children"]}
+        assert by_title["当天已过"]["scheduled_date"] == "2026-10-21"
+        assert by_title["当天已过"]["scheduled_start_at"] is None
+        assert by_title["夹到当天仍已过"]["scheduled_date"] == "2026-10-21"
+        assert by_title["夹到当天仍已过"]["scheduled_start_at"] is None
+        assert by_title["当天未到"]["scheduled_start_at"] == "2026-10-21T23:30"
+        assert by_title["次日早上"]["scheduled_start_at"] == "2026-10-22T09:00"
+        assert "now" in PROMPT
+        assert model.analysis_calls[0]["now"] == "2026-10-21T23:11"
 
 
 def test_breakdown_timeout_and_input_validation(tmp_path, monkeypatch):

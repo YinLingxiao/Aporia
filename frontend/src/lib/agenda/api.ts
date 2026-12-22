@@ -143,7 +143,11 @@ export const agendaApi = {
       method: "POST",
       timeoutMs: 60_000,
       body: JSON.stringify({
-        goal: input.goal, subject_id: input.subjectId ?? null, deadline_date: input.deadlineDate ?? null, today: input.today,
+        goal: input.goal,
+        subject_id: input.subjectId ?? null,
+        deadline_date: input.deadlineDate ?? null,
+        today: input.today,
+        now: input.now ?? null,
       }),
     });
     return {

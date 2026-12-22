@@ -40,6 +40,7 @@ from app.chat.store import (
 )
 from app.chat.attachments import attachment_query, prepare_attachment_history
 from app.chat.plan import PlanStore, brief
+from app.chat.citations import normalize_citations
 from app.chat.checkpoints import MAX_TOOL_ROUNDS, resume_state
 from app.chat import research
 from app.chat.usage import normalize_usage
@@ -1832,6 +1833,7 @@ class ChatService:
             text = guard_gaps(text, {m.id for m, _ in memories if m.kind == "misconception"})
             # 定稿前封存题目：存库并抹掉正文里的答案与解析，done 事件和之后的读取都不含答案
             text = seal_cards(text, assistant_id, generation.conversation_id, self.store)
+            text = normalize_citations(text, [source.label for source in sources])
             cited = [source.model_dump() for source in sources if f"[{source.label}]" in text]
             route_adjustment = {}
             if (subject_id and role_name == "main" and not event_turn

@@ -410,32 +410,86 @@
     padding: 0;
     border: 0;
     box-shadow: none;
-    font-size: 10px;
+    font-size: 9.5px;
+  }
+
+  .sheetHead {
+    padding-bottom: 5px;
+    margin-bottom: 6px;
   }
 
   .sheetHead h2 {
-    font-size: 15px;
+    font-size: 14px;
   }
 
   .grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
+    gap: 5px;
   }
 
   .quadrant {
-    padding: 6px 8px;
+    padding: 5px 7px;
     break-inside: avoid;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
 
+  .qHead {
+    margin-bottom: 4px;
+  }
+
+  .qHead h3 {
+    font-size: 11px;
+  }
+
   .qBody {
-    font-size: 10px;
-    line-height: var(--leading-ui);
+    font-size: 9.5px;
+    line-height: 1.32;
   }
 
   .qHint {
     display: none;
+  }
+
+  .list {
+    gap: 3px;
+    padding-left: 14px;
+  }
+
+  .quiz {
+    gap: 2.5px;
+  }
+
+  .table {
+    margin-bottom: 4px;
+  }
+
+  .table th,
+  .table td {
+    padding: 2px 4px;
+  }
+
+  .quote {
+    margin-top: 2px;
+    padding: 1px 6px;
+  }
+
+  .takeaways {
+    margin-top: 1px;
+    padding-left: 13px;
+  }
+
+  .sub {
+    margin-top: 1px;
+  }
+
+  .sheetFoot {
+    margin-top: 5px;
+    font-size: 8.5px;
+  }
+
+  .md :global(.katex-display) {
+    margin: 1px 0;
   }
 
   .sub,
