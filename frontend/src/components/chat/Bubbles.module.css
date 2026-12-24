@@ -1,0 +1,65 @@
+/* 聊天气泡：助理对话和初次引导共用。中性底色，靠左右位置区分谁在说话。 */
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  max-width: none;
+  /* 短消息像界面文字，不用长文阅读的衬线体 */
+  --font-read: var(--font-sans);
+  --font-display: var(--font-sans);
+}
+
+.bubble {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: var(--bubble-max, min(88%, var(--chat-bubble-w, 580px)));
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: var(--bubble-radius);
+  background: var(--bg-bubble);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-read);
+  font-weight: 400;
+  line-height: var(--leading-read);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.stack > .bubble > :first-child {
+  margin-top: 0;
+}
+
+.stack > .bubble > :last-child {
+  margin-bottom: 0;
+}
+
+/* 可交互的学习卡片自带边框，不再套一层气泡 */
+.card {
+  width: 100%;
+  max-width: var(--bubble-max, 100%);
+}
+
+/* 用户这一侧 */
+.mine {
+  align-self: flex-end;
+  margin-bottom: 12px;
+  background: var(--accent-solid);
+  color: var(--on-accent);
+}
+
+/* 新气泡依次冒出来；全局的减弱动态设置会把它关掉 */
+.pop {
+  animation: bubble-pop var(--t-ui) var(--ease-out) backwards;
+  animation-delay: calc(var(--order, 0) * 140ms);
+}
+
+@keyframes bubble-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}

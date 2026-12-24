@@ -8,6 +8,7 @@ import { AgendaEmpty } from "./AgendaEmpty";
 import { AgendaList, type AgendaListProps } from "./AgendaList";
 import { addDays, dayGroupKey, mondayOf, UPCOMING_DAYS, weekdayOf, type AgendaGroup } from "./agendaModel";
 import styles from "./UpcomingView.module.css";
+import { scrollBehavior } from "@/lib/motion";
 
 interface UpcomingViewProps {
   groups: AgendaGroup[];
@@ -16,10 +17,7 @@ interface UpcomingViewProps {
   onBreakdown?: () => void;
 }
 
-const prefersReducedMotion = () =>
-  typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-
-/** 「预览」视图：顶部一周日期导航 + 按天分节的列表（逾期在最上方） */
+/** 「接下来」视图：顶部一周日期导航 + 按天分节的列表（逾期在最上方） */
 export function UpcomingView({ groups, today, listProps, onBreakdown }: UpcomingViewProps) {
   const { tx } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -39,7 +37,7 @@ export function UpcomingView({ groups, today, listProps, onBreakdown }: Upcoming
 
   const scrollTo = useCallback((day: string) => {
     const element = scrollRef.current?.querySelector<HTMLElement>(`[data-group-key="${CSS.escape(dayGroupKey(day))}"]`);
-    element?.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    element?.scrollIntoView({ block: "start", behavior: scrollBehavior() });
     setPicked(day);
   }, []);
 
@@ -112,7 +110,7 @@ export function UpcomingView({ groups, today, listProps, onBreakdown }: Upcoming
         {groups.every((group) => group.nodes.length === 0) && (
           <AgendaEmpty variant="upcoming" onBreakdown={onBreakdown} />
         )}
-        <AgendaList {...listProps} groups={groups} today={today} ariaLabel={tx("预览")} />
+        <AgendaList {...listProps} groups={groups} today={today} ariaLabel={tx("接下来")} />
       </div>
     </div>
   );

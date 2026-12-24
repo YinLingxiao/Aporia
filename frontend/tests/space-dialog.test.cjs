@@ -168,7 +168,7 @@ const memory = (id, subjectId, kind, topic, status = 'active') => ({
 });
 
 function settingsProps(overrides = {}) {
-  const calls = { update: [], delete: [], practice: [], mainModel: [] };
+  const calls = { update: [], delete: [], mainModel: [] };
   const props = {
     subject,
     memories: [
@@ -187,7 +187,6 @@ function settingsProps(overrides = {}) {
     onUpdateMemory: async () => true,
     onDeleteMemory: async () => true,
     onOpenConversation() {},
-    onPractice: (item) => calls.practice.push(item.id),
     ...overrides,
   };
   return { props, calls };
@@ -307,12 +306,12 @@ test('记忆：教学说明在这里编辑，只列出本空间的记忆，不�
   assert.match(textOf(tree), /立即同步/);
 });
 
-test('用量：学习足迹按本空间统计，待巩固点可以专项攻克', async () => {
+test('用量：学习足迹按本空间统计', async () => {
   const h = createHarness({ runEffects: true });
   const mod = loadSettingsDialog(h, {
     listThreads: async () => [{ id: 'th-1', threadStatus: 'resolved', title: '栈' }, { id: 'th-2', threadStatus: 'open', title: '队列' }],
   });
-  const { props, calls } = settingsProps({ initialTab: 'usage' });
+  const { props } = settingsProps({ initialTab: 'usage' });
   const keep = (type) => type !== SpaceAppearancePickerStub && type !== MemoryItemStub;
   const stats = (tree) => Object.fromEntries(collect(tree, (n) => n.props?.className === 'stat')
     .map((n) => [textOf(n.props.children[1]), textOf(n.props.children[0])]));
@@ -322,9 +321,6 @@ test('用量：学习足迹按本空间统计，待巩固点可以专项攻克',
   await new Promise((resolve) => setImmediate(resolve));
   const tree = h.render(mod.SpaceSettingsDialog, props, keep);
   assert.deepEqual(stats(tree), { 待巩固: '1', 已掌握: '1', 已完成支线: '1', 进行中支线: '1', 资料: '3' });
-
-  collect(tree, (n) => n.type === 'button' && textOf(n) === '专项攻克')[0].props.onClick();
-  assert.deepEqual(calls.practice, ['mem-a']);
 });
 
 test('Token 数字压缩显示', () => {

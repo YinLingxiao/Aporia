@@ -115,10 +115,26 @@ def test_main_space_memory_tool_validates_and_can_undo(tmp_path):
         assert [(item["action"], item["source"], item["source_id"]) for item in history] == [
             (action, "main", main) for action in ("remove", "patch", "add")
         ]
+        # 回复下方能看到这次写入：流式事件和重新读取的历史一致，撤销一条少一条
+        expected_writes = [
+            {"layer": "SPACE", "content": added, "subject_id": space["id"]},
+            {"layer": "SPACE", "content": new, "subject_id": space["id"], "action": "patch", "old_text": old},
+            {"layer": "SPACE", "content": "", "subject_id": space["id"], "action": "remove", "old_text": stale},
+        ]
+
+        def reply_writes():
+            messages = client.get(f"/api/conversations/{main}").json()["messages"]
+            return next(item["memory_writes"] for item in reversed(messages) if item["role"] == "assistant")
+
+        [pushed] = [data["items"] for kind, data in events if kind == "memory_write"]
+        assert [{key: value for key, value in item.items() if key != "id"} for item in pushed] == expected_writes
+        assert reply_writes() == pushed
+        assert [item["id"] for item in pushed] == [item["id"] for item in reversed(history)]
         for item in history:
             undo = client.post(f"{endpoint}/{item['id']}/revoke")
             assert undo.status_code == 200
         assert undo.json()["entries"] == seed
+        assert reply_writes() == []
         model.ops = [{"action": "add", "content": "[进度] 不符合数量限制"}] * (space_notes.MAX_OPS + 1)
         events = send_space_turn(client, main, "space-max-ops")
         assert any(kind == "tool_end" and not data["ok"] and "最多" in data["output"] for kind, data in events)
@@ -221,9 +237,14 @@ def test_main_line_review_writes_memory_md_but_threads_do_not(tmp_path):
     turns = [{"role": "user", "content": "第三章栈和队列我学完了"}, {"role": "assistant", "content": "好的"}]
 
     async def scenario():
-        await service._review(STUDENT, model, turns, main, None)
+        user = store.add_user_message(main, "第三章栈和队列我学完了", "review-source")
+        reply = store.start_reply(main, user, [])
+        await service._review(STUDENT, model, turns, main, reply)
         await drain(service)
         assert entries(store, sid) == ["[进度] 学完第三章栈和队列"]
+        # 空闲时的复盘没有流式连接，写入仍挂在那条回复上
+        [write] = store.message(reply, STUDENT).memory_writes
+        assert (write["layer"], write["content"]) == ("SPACE", "[进度] 学完第三章栈和队列")
         calls = len(model.space_memory_calls)
 
         thread = store.create_thread(STUDENT, sid, title="栈", anchor_message_id=None, client_request_id="t-2")

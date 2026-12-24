@@ -12,9 +12,10 @@ from app.services.materials import MAX_UPLOAD_BYTES, MaterialStore
 
 FILE_MARKER = re.compile(r'\[\[file:([^|\]\r\n]+)\|([^\]\r\n]*)\]\]')
 ATTACHMENT_LINE = re.compile(r'^（附件：.*）\s*$', re.M)
-# 附件第一次出现时给模型的摘录：本轮所有附件合计约 2.4 万字，单份至少 6000 字
+# 附件所在的那一轮给模型的摘录：本轮所有附件合计约 2.4 万字，单份至少 6000 字
 EXCERPT_BUDGET = 24_000
 EXCERPT_MIN = 6_000
+EARLIER_FILES = 5
 
 
 def attachment_router(store: ChatStore, library: MaterialStore) -> APIRouter:
@@ -44,14 +45,45 @@ def attachment_query(text: str) -> str:
     return ATTACHMENT_LINE.sub('', text).strip()
 
 
+def _leading_files(content: str) -> list[str]:
+    found = []
+    for line in content.splitlines():
+        marker = FILE_MARKER.fullmatch(line.strip())
+        if marker and len(found) < 5:
+            found.append(marker[1])
+        elif line.strip():
+            break
+    return found
+
+
+def earlier_attachments(history, library: MaterialStore | None, student_id: str) -> list[dict]:
+    """Files from earlier turns, newest first. Their text is gone from the context, but follow-ups still need them.
+
+    For a Thread the caller puts the main line's messages in front, so files shared there are known here too.
+    """
+    asked = [row for row in history if row['role'] == 'user' and row['status'] != 'failed']
+    if library is None or len(asked) < 2:
+        return []
+    current = set(_leading_files(asked[-1]['content']))
+    found = {}
+    for row in reversed(asked[:-1]):
+        for document_id in _leading_files(row['content']):
+            if document_id in current or document_id in found or len(found) >= EARLIER_FILES:
+                continue
+            info = library.attachment(document_id, student_id)
+            if info:
+                found[document_id] = {key: info[key] for key in ('id', 'name', 'units', 'unit_label', 'subject_id')}
+    return list(found.values())
+
+
 def prepare_attachment_history(history, library: MaterialStore | None, student_id: str):
     """Copy, never mutate stored messages. Only leading standalone markers attach files.
 
-    The first occurrence is derived from all persisted turns, not the bounded model window,
-    making retries deterministic and preventing excerpts from repeating after compression.
+    Only the latest turn carries excerpts; attaching a file again brings its excerpt back, because the
+    text sent with an earlier turn is no longer in the context.
     All other markers are stripped too, so foreign ids and literal inline markers cannot leak.
     """
-    seen, cache, result, attached = set(), {}, [], []
+    cache, result, attached = {}, [], []
     latest_user = next((i for i in range(len(history) - 1, -1, -1) if history[i]['role'] == 'user'), -1)
     # 本轮附件共用一份摘录预算：一份课件尽量整份给模型，多份时平分，每份至少保留一段像样的开头
     leading = 0
@@ -84,9 +116,8 @@ def prepare_attachment_history(history, library: MaterialStore | None, student_i
                             item = {key: info[key] for key in ('id', 'name', 'kind', 'units', 'unit_label', 'outline')}
                             item['chars'] = info.get('chars')
                             item['reading_notes'] = info.get('notes') or []
-                            if info['id'] not in seen:
-                                item['excerpt'] = info['excerpt']
-                                item['excerpt_complete'] = info.get('excerpt_complete', False)
+                            item['excerpt'] = info['excerpt']
+                            item['excerpt_complete'] = info.get('excerpt_complete', False)
                             attached.append(item)
                         this_turn.add(info['id'])
                 continue
@@ -94,8 +125,6 @@ def prepare_attachment_history(history, library: MaterialStore | None, student_i
                 leading = False
             # Non-leading markers are not attachments. Do not expose their raw syntax either.
             lines.append(FILE_MARKER.sub('', line))
-        if row['role'] == 'user' and row['status'] != 'failed':
-            seen.update(this_turn)
         row['content'] = ''.join(lines)
         result.append(row)
     return result, attached

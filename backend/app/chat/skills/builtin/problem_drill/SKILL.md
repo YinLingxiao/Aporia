@@ -1,6 +1,8 @@
 ---
 name: problem_drill
 description: 支线带练或练习模式需要真题、母题或有来源的变式时加载，先检索校验再出题。
+title: 找题练习
+title_en: Problem practice
 kind: thread
 tools:
 - load_skill

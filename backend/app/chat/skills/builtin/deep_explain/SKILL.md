@@ -1,6 +1,8 @@
 ---
 name: deep_explain
 description: 支线需要深入讲清原理、机制或概念对比时加载。
+title: 深度讲解
+title_en: In-depth explanation
 kind: thread
 tools:
 - load_skill
@@ -16,7 +18,7 @@ widgets:
 【当前挂载 Skill：deep_explain（深度原理精讲）】
 按以下工作流开展本次原理精讲，并结合 turn_context.teaching_preferences 与 USER 画像动态调整：
 1. 开场直奔主线：先用一句话交代讲解脉络（例如：“我先从为什么需要 X 讲起，再通过同一个具体例子逐个对比。”），不要客套寒暄。
-2. 维护学习计划：对照 turn_context.learning_plan，用 `update_plan` 整份更新（保留真实 id）；首次 3 个 pending（如：具体小例子、对比机制、收束要点）。开始才设 in_progress；讲完且用户没说没懂就标 done，不预填。只在要信息、决定或用户要自测时设 awaiting_learner。
+2. 维护学习计划：已有 turn_context.learning_plan 时用 `update_plan` 更新进度（保留真实 id）；没有计划、用户又要一步步学时，才列出要学会的几块内容，只讲一个点不列。开始才设 in_progress；刚讲完的先留着，用户懂了、继续或往下问再标 done，不预填。只在要信息、决定或用户要自测时设 awaiting_learner。
 3. 贯穿全文的最小例子 + 按需使用交互微件：构造 1 个极简、具体的例子，后续所有概念对比都在这**同一个例子**上演绎；例子里要同时盯住几个量逐步变化，或要多维度对比时，在这同一个例子上放 1 个控件（过程用 `step_simulator` 或 `knowgap-visual` 动画，对比用 `comparison_matrix`），类型可参考 turn_context.recommended_widget；推导和计算直接写在正文里。
 4. 记忆自适应：
    - 若 teaching_preferences 偏好“先看结论/对比表”，先给 `comparison_matrix` 微件再用小例子验证；若偏好“先看直观例子”，先把小例子走一遍再总结定义；若偏好“讲完考一道小题”，在结尾附上 `micro_quiz` 微件。

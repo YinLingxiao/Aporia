@@ -119,7 +119,7 @@ def test_zip_keeps_text_and_ignores_scripts_without_extracting_or_executing(clie
     assert not (tmp_path / "scripts").exists()
 
     args = {"skill": skill["id"]}
-    ctx = SimpleNamespace(store=store, student_id=student_id, skill_role="thread", user_skill_ids={skill["id"]})
+    ctx = SimpleNamespace(store=store, student_id=student_id, skill_role="thread", subject_id=None, user_skill_ids={skill["id"]})
     ref = {**args, "reference": "./references/my%20notes.md"}
     assert user_skills.load(args, ctx) == body
     assert user_skills.load(ref, ctx) == "EXAMPLE TEXT"

@@ -257,7 +257,7 @@ export function QuickAsk() {
             <div className={styles.meta}>
               <label className={styles.space}>
                 <span>{tx("归入")}</span>
-                <select value={space} onChange={(event) => pickSpace(event.target.value)} disabled={busy}>
+                <select data-native-menu value={space} onChange={(event) => pickSpace(event.target.value)} disabled={busy}>
                   <option value={NONE}>{tx("不归入空间")}</option>
                   {subjects.map((subject) => <option key={subject.id} value={subject.id}>{subject.name}</option>)}
                 </select>

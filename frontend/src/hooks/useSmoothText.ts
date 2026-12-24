@@ -1,16 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { motionReduced } from "@/lib/motion";
 
 /** 两次刷新的间隔：Markdown 每次都要重新解析，约 30 次/秒已经足够顺滑 */
 const FRAME_MS = 32;
 /** 每次最多追加的字符数，避免大段文字一下子涌出来 */
 const MAX_STEP = 160;
-
-function motionReduced(): boolean {
-  return document.documentElement.dataset.motion === "reduced"
-    || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
 
 /**
  * 流式文字的平滑显示：服务端按 token 一团一团地送，直接渲染会一跳一跳。

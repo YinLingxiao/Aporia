@@ -15,7 +15,7 @@
 
 .instructions {
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: var(--leading-read);
 }
 
@@ -152,7 +152,7 @@ button.controlBtn {
   border-radius: var(--radius);
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 /* 状态横幅 */
@@ -163,7 +163,7 @@ button.controlBtn {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: var(--leading-ui);
 }
 
@@ -394,5 +394,5 @@ button.diagItem:focus-visible {
 
 .muted {
   color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }

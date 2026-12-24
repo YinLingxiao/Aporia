@@ -97,8 +97,8 @@ function Quadrant({ index, title, hint, tone, children }: {
   );
 }
 
-export function CheatSheet({ subject, notes, initialSheet, onClose }: {
-  subject: Subject; notes?: string; initialSheet?: Sheet; onClose: () => void;
+export function CheatSheet({ subject, notes, initialSheet, onClose, leaving = false }: {
+  subject: Subject; notes?: string; initialSheet?: Sheet; onClose: () => void; leaving?: boolean;
 }) {
   const { tx, lang } = useI18n();
   const [sheet, setSheet] = useState<Sheet | null>(initialSheet ?? null);
@@ -176,7 +176,7 @@ export function CheatSheet({ subject, notes, initialSheet, onClose }: {
   const pending = loading && !sheet;
 
   return createPortal(
-    <div className={styles.backdrop} data-cheatsheet-root role="dialog" aria-modal="true" aria-label={tx("考前一页纸")}>
+    <div className={styles.backdrop} data-leaving={leaving || undefined} inert={leaving} data-cheatsheet-root role="dialog" aria-modal="true" aria-label={tx("考前一页纸")}>
       <style>{PRINT_CSS}</style>
       <div className={styles.toolbar}>
         <div className={styles.toolTitle}>
@@ -212,7 +212,7 @@ export function CheatSheet({ subject, notes, initialSheet, onClose }: {
         {(error || sheet?.notice) && (
           <p className={cx(styles.notice, error && styles.noticeError)} role="status">
             <AlertTriangle size={13} aria-hidden />
-            <span>{error ?? sheet?.notice}</span>
+            <span>{error ?? tx(sheet?.notice ?? "")}</span>
             {error && <button type="button" onClick={() => void load(false)}>{tx("重试")}</button>}
           </p>
         )}

@@ -8,7 +8,7 @@ import { BrandLockup } from "@/components/Brand";
 import { createPortal } from "react-dom";
 import {
   ArrowUpDown, BookOpen, CalendarCheck, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FolderKanban, LayoutGrid,
-  MessageCircle, MoreHorizontal, PanelLeftClose, PenLine, Pencil, Plus, Search, Settings, Trash2, User, X,
+  MessageCircle, MoreHorizontal, PanelLeftClose, PenLine, Pencil, Plus, Search, Settings, Sparkles, Trash2, User, X,
 } from "lucide-react";
 import type { ApiError } from "@/lib/api/errors";
 import { useI18n } from "@/components/LanguageProvider";
@@ -21,7 +21,13 @@ import { UpdateIndicator } from "../desktop/UpdateIndicator";
 import { SpaceIcon } from "./SpaceIcon";
 import styles from "./ConversationSidebar.module.css";
 
-export type SidebarMode = "chat" | "learn";
+export type SidebarMode = "chat" | "learn" | "assistant";
+
+const MODES = [
+  { value: "chat", label: "sidebar.modeChat", Icon: MessageCircle },
+  { value: "learn", label: "sidebar.modeLearn", Icon: BookOpen },
+  { value: "assistant", label: "sidebar.modeAssistant", Icon: Sparkles },
+] as const;
 type SortField = "updated" | "created";
 type ChatGroup = "today" | "yesterday" | "week" | "month" | "earlier";
 
@@ -139,31 +145,32 @@ function chatGroupOf(iso: IsoDate, now: Date): ChatGroup {
   return "earlier";
 }
 
-function ModeSwitch({ mode, onModeChange }: {
+function ModeSwitch({ mode, away, onModeChange }: {
   mode: SidebarMode;
+  /** 主区域是日程或资料库：三项都不亮，点任何一项（包括原来那项）都能回去 */
+  away: boolean;
   onModeChange?: (mode: SidebarMode) => void;
 }) {
   const { t } = useI18n();
-  const modes: SidebarMode[] = ["chat", "learn"];
   return (
     <div className={styles.segmented} role="tablist" aria-label={t("sidebar.modeAria")}>
-      {modes.map((value) => {
-        const Icon = value === "chat" ? MessageCircle : BookOpen;
+      {MODES.map(({ value, label, Icon }, index) => {
         return (
           <button
             key={value}
             type="button"
             role="tab"
             data-mode={value}
-            aria-selected={mode === value}
-            className={cx(styles.segment, mode === value && styles.segmentActive)}
+            aria-selected={!away && mode === value}
+            className={cx(styles.segment, !away && mode === value && styles.segmentActive)}
             onClick={() => {
-              if (value !== mode) onModeChange?.(value);
+              if (away || value !== mode || value === "assistant") onModeChange?.(value);
             }}
             onKeyDown={(event) => {
               if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
               event.preventDefault();
-              const next: SidebarMode = value === "chat" ? "learn" : "chat";
+              const step = event.key === "ArrowRight" ? 1 : MODES.length - 1;
+              const next = MODES[(index + step) % MODES.length].value;
               if (next !== mode) onModeChange?.(next);
               const parent = event.currentTarget.parentElement;
               window.requestAnimationFrame(() => {
@@ -172,7 +179,7 @@ function ModeSwitch({ mode, onModeChange }: {
             }}
           >
             <Icon size={14} aria-hidden />
-            <span>{t(value === "chat" ? "sidebar.modeChat" : "sidebar.modeLearn")}</span>
+            <span>{t(label)}</span>
           </button>
         );
       })}
@@ -359,15 +366,26 @@ function SpaceListItem({ subject, active, attention, relativeTime, expanded, thr
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return (
     <li className={cx(styles.spaceRow, active && styles.spaceRowActive)}>
+      {/* 没有支线就没什么可展开的，不放箭头 */}
+      {threads.length > 0 && (
+        <button
+          type="button"
+          className={styles.spaceToggle}
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-controls={expanded ? entriesId : undefined}
+          aria-label={t(expanded ? "sidebar.hideThreads" : "sidebar.showThreads", { name: subject.name })}
+        >
+          <Chevron size={12} aria-hidden />
+        </button>
+      )}
       <button
         type="button"
         className={styles.spaceButton}
-        onClick={onToggle}
-        aria-expanded={expanded}
-        aria-controls={expanded ? entriesId : undefined}
+        onClick={onOpen}
+        aria-current={active ? "page" : undefined}
         title={subject.name}
       >
-        <Chevron className={styles.spaceChevron} size={12} aria-hidden />
         <span className={styles.spaceIcon} style={{ color: subject.color }} aria-hidden>
           <SpaceIcon name={subject.icon} size={14} />
         </span>
@@ -377,13 +395,8 @@ function SpaceListItem({ subject, active, attention, relativeTime, expanded, thr
           {relativeTime && <span className={styles.relativeTime}>{relativeTime}</span>}
         </span>
       </button>
-      {expanded && (
+      {expanded && threads.length > 0 && (
         <ul id={entriesId} className={cx(styles.list, styles.spaceEntries)}>
-          <li>
-            <button type="button" className={styles.navRow} onClick={onOpen} aria-current={active ? "page" : undefined}>
-              <span>{t("sidebar.openSpaceMain")}</span>
-            </button>
-          </li>
           {threads.map((thread) => (
             <li key={thread.id}>
               <button type="button" className={styles.navRow} onClick={() => onOpenThread(thread.id)} title={thread.title}>
@@ -827,32 +840,30 @@ export function ConversationSidebar(props: SidebarProps) {
       </header>
 
       <div className={styles.topArea}>
-        <ModeSwitch mode={mode} onModeChange={props.onModeChange} />
-        <div className={styles.utilityRow}>
+        <ModeSwitch mode={mode} away={props.agendaActive || props.materialsActive} onModeChange={props.onModeChange} />
+        <div className={styles.navList}>
           <button
             type="button"
-            className={styles.iconButton}
+            className={cx(styles.navRow, props.agendaActive && styles.navRowActive)}
             onClick={props.onOpenAgenda}
             aria-current={props.agendaActive ? "page" : undefined}
-            aria-label={t("sidebar.agenda")}
-            title={t("sidebar.agenda")}
           >
-            <CalendarCheck size={15} aria-hidden />
+            <CalendarCheck size={16} aria-hidden />
+            <span>{t("sidebar.agenda")}</span>
           </button>
           <button
             type="button"
-            className={styles.iconButton}
+            className={cx(styles.navRow, props.materialsActive && styles.navRowActive)}
             onClick={props.onOpenMaterials}
             aria-current={props.materialsActive ? "page" : undefined}
-            aria-label={t("sidebar.workspaceMaterials")}
-            title={t("sidebar.workspaceMaterials")}
           >
-            <FolderKanban size={15} aria-hidden />
+            <FolderKanban size={16} aria-hidden />
+            <span>{t("sidebar.workspaceMaterials")}</span>
           </button>
           <button
             type="button"
             ref={searchTriggerRef}
-            className={styles.iconButton}
+            className={cx(styles.navRow, searchActive && styles.navRowActive)}
             onClick={() => {
               if (searchActive) {
                 setQuery("");
@@ -861,27 +872,23 @@ export function ConversationSidebar(props: SidebarProps) {
                 setSearchOpen(true);
               }
             }}
-            aria-label={t("sidebar.search")}
             aria-expanded={searchActive}
-            title={t("sidebar.search")}
           >
-            <Search size={15} aria-hidden />
+            <Search size={16} aria-hidden />
+            <span>{t("sidebar.search")}</span>
           </button>
-        </div>
-        {mode === "learn" && (
-          <div className={styles.learningShortcuts}>
-
+          {mode === "learn" && (
             <button
               type="button"
               className={cx(styles.navRow, props.spacesActive && styles.navRowActive)}
               onClick={props.onOpenSpaces}
               aria-current={props.spacesActive ? "page" : undefined}
             >
-              <LayoutGrid size={15} aria-hidden />
+              <LayoutGrid size={16} aria-hidden />
               <span>{t("sidebar.allSpaces")}</span>
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       <div className={styles.scroll}>
@@ -972,16 +979,19 @@ export function ConversationSidebar(props: SidebarProps) {
         </div>
       </div>
 
-      <div className={styles.actionBar}>
-        <button
-          type="button"
-          className={styles.primaryAction}
-          onClick={mode === "learn" ? props.onCreateSpace : props.onNewChat}
-        >
-          {mode === "learn" ? <Plus size={15} aria-hidden /> : <PenLine size={15} aria-hidden />}
-          <span>{t(mode === "learn" ? "sidebar.newSpace" : "sidebar.newChat")}</span>
-        </button>
-      </div>
+      {/* 助理只有一条长期对话，没有可新建的内容 */}
+      {mode !== "assistant" && (
+        <div className={styles.actionBar}>
+          <button
+            type="button"
+            className={styles.primaryAction}
+            onClick={mode === "learn" ? props.onCreateSpace : props.onNewChat}
+          >
+            {mode === "learn" ? <Plus size={15} aria-hidden /> : <PenLine size={15} aria-hidden />}
+            <span>{t(mode === "learn" ? "sidebar.newSpace" : "sidebar.newChat")}</span>
+          </button>
+        </div>
+      )}
 
       <footer className={styles.footer}>
         <AvatarMenu

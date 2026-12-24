@@ -16,7 +16,7 @@ function userMessage(content: string): ChatMessage {
   return { id: `preview-${Date.now()}`, conversationId: "preview-attachments", seq: 1, role: "user", kind: "text",
     content, status: "complete", error: null, replyTo: null, problemId: null, attempt: null, memoryChanges: [],
     usedMemoryIds: [], suggestedProblemId: null, sources: [], truncated: false, toolCalls: [], pendingApproval: null,
-    preferencePrompt: null, nextActions: [], threadSummary: null, createdAt: "" };
+    preferencePrompt: null, nextActions: [], threadSummary: null, studySuggestions: [], createdAt: "" };
 }
 
 export default function AttachmentsPreview() {

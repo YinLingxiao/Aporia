@@ -280,16 +280,17 @@ test('narrow overlay hosts its own thread preview, and closing the inspector cle
   assert.equal(h.previews().length, 0);
 });
 
-test('Escape closes the preview and its listener is removed on unmount', () => {
-  const h = harness();
-  h.list('main-1').props.onOpenCitation(request);
+test('closing the inspector by a blank click or Escape works like its close button', () => {
+  let layer;
+  const h = harness({ dependencies: {
+    '@/hooks/useDismissablePanel': { useDismissablePanel: (open, _ref, onDismiss) => { layer = { open, onDismiss }; } },
+  } });
+  h.openThread('thread-1');
+  assert.equal(layer.open, true);
+  layer.onDismiss();
   h.render();
-  h.key('Escape');
-  h.render();
-  assert.equal(h.previews().length, 0);
-  assert.equal(h.listenerCount('keydown'), 1);
-  h.runtime.unmount();
-  assert.equal(h.listenerCount('keydown'), 0);
+  assert.equal(layer.open, false);
+  assert.equal(findAll(h.tree(), (node) => node.type === 'aside').length, 0);
 });
 
 test('空间页更多菜单可打开设置，并在删除前询问资料去向', async () => {

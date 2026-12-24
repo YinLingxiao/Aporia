@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import {
-  BookOpen, Check, ChevronDown, FileCode2, FileSpreadsheet, FileText, FileType, Folder, FolderPlus, LayoutGrid,
-  List, ListFilter, MoreHorizontal, PanelLeftOpen, Plus, Presentation, Search, Sheet, Trash2, Upload, X,
+  BookOpen, ChevronDown, FileCode2, FileSpreadsheet, FileText, FileType, Folder, FolderPlus, LayoutGrid,
+  List, MoreHorizontal, PanelLeftOpen, Plus, Presentation, Search, Sheet, Trash2, Upload, X,
 } from "lucide-react";
 import { MaterialPreviewPanel } from "./MaterialPreviewPanel";
 import { MaterialMoveDialog } from "./MaterialMoveDialog";
+import { MaterialCover } from "@/components/materials/MaterialCover";
 import { FolderActions } from "@/components/materials/FolderActions";
 import { FolderBreadcrumb, MATERIAL_DRAG_TYPE } from "@/components/materials/FolderBreadcrumb";
 import { FolderDeleteDialog } from "@/components/materials/FolderDeleteDialog";
@@ -25,6 +26,7 @@ import { fileExtension, KIND_LABELS, kindFromFilename, type MaterialKind } from 
 import type { CourseMaterial, MaterialFolder, SourceReference } from "@/lib/types";
 import { sourceLocation } from "./SourceReferences";
 import styles from "./MaterialLibrary.module.css";
+import { Leave } from "@/components/ui/Leave";
 
 type ViewMode = "grid" | "list";
 type KindFilter = "all" | MaterialKind;
@@ -137,7 +139,6 @@ export function MaterialLibrary({
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
-  const [filterOpen, setFilterOpen] = useState(false);
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const [uploadTargetSubjectId, setUploadTargetSubjectId] = useState<string | undefined>(undefined);
   const [menuDocId, setMenuDocId] = useState<string | null>(null);
@@ -155,7 +156,6 @@ export function MaterialLibrary({
   const [dropTarget, setDropTarget] = useState<string | null | undefined>(undefined);
 
   const fileInput = useRef<HTMLInputElement>(null);
-  const filterRef = useRef<HTMLDivElement>(null);
   const uploadMenuRef = useRef<HTMLDivElement>(null);
   const docMenuRef = useRef<HTMLDivElement>(null);
   const generation = useRef(0);
@@ -204,11 +204,10 @@ export function MaterialLibrary({
   }, []);
 
   useEffect(() => {
-    if (!filterOpen && !uploadMenuOpen && !menuDocId) return;
+    if (!uploadMenuOpen && !menuDocId) return;
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
       const element = event.target instanceof Element ? event.target : null;
-      if (filterOpen && !filterRef.current?.contains(target)) setFilterOpen(false);
       if (uploadMenuOpen && !uploadMenuRef.current?.contains(target)) setUploadMenuOpen(false);
       // 点卡片右上角的「…」时不要把刚打开的菜单又收起来；点菜单外部才收起。
       if (menuDocId && !docMenuRef.current?.contains(target) && !element?.closest("[data-doc-menu-trigger]")) {
@@ -217,7 +216,6 @@ export function MaterialLibrary({
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setFilterOpen(false);
         setUploadMenuOpen(false);
         setMenuDocId(null);
       }
@@ -228,7 +226,7 @@ export function MaterialLibrary({
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [filterOpen, uploadMenuOpen, menuDocId]);
+  }, [uploadMenuOpen, menuDocId]);
 
   async function upload(file: File, targetSubjectId?: string, folderId?: string | null) {
     if (pending.current) return;
@@ -375,68 +373,15 @@ export function MaterialLibrary({
     });
   }, [documents, kindFilter, scopeFilter, keyword, scopeKey, folders.currentId]);
 
-  const categoryPills: Array<{ id: string; label: string; active: boolean; onSelect: () => void }> = [
-    {
-      id: "all",
-      label: "全部",
-      active: kindFilter === "all" && scopeFilter === "all",
-      onSelect: () => { setKindFilter("all"); setScopeFilter("all"); },
-    },
-    {
-      id: "general",
-      label: "通用资料",
-      active: scopeFilter === "general" && kindFilter === "all",
-      onSelect: () => { setScopeFilter("general"); setKindFilter("all"); },
-    },
-    {
-      id: "pdf",
-      label: "PDF 文件",
-      active: kindFilter === "pdf",
-      onSelect: () => setKindFilter(kindFilter === "pdf" ? "all" : "pdf"),
-    },
-    {
-      id: "md",
-      label: "Markdown",
-      active: kindFilter === "md",
-      onSelect: () => setKindFilter(kindFilter === "md" ? "all" : "md"),
-    },
-    {
-      id: "txt",
-      label: "纯文本",
-      active: kindFilter === "txt",
-      onSelect: () => setKindFilter(kindFilter === "txt" ? "all" : "txt"),
-    },
-    {
-      id: "csv",
-      label: "CSV",
-      active: kindFilter === "csv",
-      onSelect: () => setKindFilter(kindFilter === "csv" ? "all" : "csv"),
-    },
-    {
-      id: "docx",
-      label: "Word",
-      active: kindFilter === "docx",
-      onSelect: () => setKindFilter(kindFilter === "docx" ? "all" : "docx"),
-    },
-    {
-      id: "pptx",
-      label: "PowerPoint",
-      active: kindFilter === "pptx",
-      onSelect: () => setKindFilter(kindFilter === "pptx" ? "all" : "pptx"),
-    },
-    {
-      id: "xlsx",
-      label: "Excel",
-      active: kindFilter === "xlsx",
-      onSelect: () => setKindFilter(kindFilter === "xlsx" ? "all" : "xlsx"),
-    },
-    ...subjects.map((sub) => ({
-      id: `sub-${sub.id}`,
-      label: sub.name,
-      active: scopeFilter === sub.id,
-      onSelect: () => setScopeFilter(scopeFilter === sub.id ? "all" : sub.id),
-    })),
+  // 归属和类型是两件事，分成两组，可以叠加
+  const scopeOptions: Array<{ id: ScopeFilter; label: string; color?: string }> = [
+    { id: "all", label: tx("全部") },
+    { id: "general", label: tx("通用资料") },
+    ...subjects.map((sub) => ({ id: sub.id, label: sub.name, color: sub.color })),
   ];
+  // 只列这个范围里真有的类型；只有一种时不用筛
+  const kindsHere = (Object.keys(KIND_LABELS) as MaterialKind[]).filter((kind) => kind === kindFilter || documents.some((doc) => doc.kind === kind
+    && (scopeFilter === "all" || (scopeFilter === "general" ? doc.subjectId === null : doc.subjectId === scopeFilter))));
 
   const selectedTotal = folders.selectedFolders.size + folders.selectedMaterials.size;
 
@@ -488,7 +433,7 @@ export function MaterialLibrary({
 
   return (
     <section
-      className={cx(styles.page, dragOver && styles.pageDragOver)}
+      className={cx(styles.page, dragOver && styles.pageDragOver, previewDoc && styles.pageSplit)}
       aria-labelledby="materials-title"
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
@@ -526,83 +471,11 @@ export function MaterialLibrary({
 
       <div className={styles.layoutRow}>
       <div className={styles.container}>
-        {/* 顶栏：左标题「资料库」，右筛选浮层 + 网格/列表切换 + 搜索框 + 新建/上传按钮 */}
+        {/* 顶栏：左标题「资料库」，右网格/列表切换 + 搜索框 + 新建/上传按钮 */}
         <header className={styles.header}>
           <h1 id="materials-title" className={styles.title}>{t("materials.libraryTitle")}</h1>
 
           <div className={styles.toolbar}>
-            {/* 筛选下拉框（参照图 3） */}
-            <div className={styles.menuAnchor} ref={filterRef}>
-              <button
-                type="button"
-                className={cx(styles.iconBtn, (kindFilter !== "all" || scopeFilter !== "all" || filterOpen) && styles.iconBtnActive)}
-                onClick={() => setFilterOpen((v) => !v)}
-                aria-expanded={filterOpen}
-                aria-label={tx("筛选资料")}
-                title={tx("筛选")}
-              >
-                <ListFilter size={15} />
-              </button>
-              {filterOpen && (
-                <div className={styles.filterPopover} role="menu" aria-label={tx("筛选条件")}>
-                  <p className={styles.popoverGroupTitle}>{tx("文件类型")}</p>
-                  {([
-                    ["all", "全部类型"],
-                    ["pdf", "PDF 文件"],
-                    ["md", "Markdown 文档"],
-                    ["txt", "纯文本 (TXT)"],
-                  ] as const).map(([k, label]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={kindFilter === k}
-                      className={cx(styles.popoverItem, kindFilter === k && styles.popoverItemOn)}
-                      onClick={() => setKindFilter(k)}
-                    >
-                      <span>{tx(label)}</span>
-                      {kindFilter === k && <Check size={13} aria-hidden />}
-                    </button>
-                  ))}
-
-                  <p className={styles.popoverGroupTitle}>{tx("来源归属")}</p>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={scopeFilter === "all"}
-                    className={cx(styles.popoverItem, scopeFilter === "all" && styles.popoverItemOn)}
-                    onClick={() => setScopeFilter("all")}
-                  >
-                    <span>{tx("全部来源")}</span>
-                    {scopeFilter === "all" && <Check size={13} aria-hidden />}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={scopeFilter === "general"}
-                    className={cx(styles.popoverItem, scopeFilter === "general" && styles.popoverItemOn)}
-                    onClick={() => setScopeFilter("general")}
-                  >
-                    <span>{tx("通用资料（全局共享）")}</span>
-                    {scopeFilter === "general" && <Check size={13} aria-hidden />}
-                  </button>
-                  {subjects.map((sub) => (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={scopeFilter === sub.id}
-                      className={cx(styles.popoverItem, scopeFilter === sub.id && styles.popoverItemOn)}
-                      onClick={() => setScopeFilter(sub.id)}
-                    >
-                      <span className={styles.popoverSubName}>{sub.name}</span>
-                      {scopeFilter === sub.id && <Check size={13} aria-hidden />}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
             {/* 网格 / 列表视图切换器（参照图 2/3/4） */}
             <div className={styles.viewSwitch} role="radiogroup" aria-label={tx("视图模式")}>
               <button
@@ -611,8 +484,8 @@ export function MaterialLibrary({
                 aria-checked={viewMode === "grid"}
                 className={cx(styles.viewBtn, viewMode === "grid" && styles.viewBtnActive)}
                 onClick={() => setViewMode("grid")}
-                aria-label="网格视图"
-                title="网格视图"
+                aria-label={tx("网格视图")}
+                title={tx("网格视图")}
               >
                 <LayoutGrid size={14} />
               </button>
@@ -622,8 +495,8 @@ export function MaterialLibrary({
                 aria-checked={viewMode === "list"}
                 className={cx(styles.viewBtn, viewMode === "list" && styles.viewBtnActive)}
                 onClick={() => setViewMode("list")}
-                aria-label="列表视图"
-                title="列表视图"
+                aria-label={tx("列表视图")}
+                title={tx("列表视图")}
               >
                 <List size={14} />
               </button>
@@ -679,8 +552,8 @@ export function MaterialLibrary({
               </button>
 
               {uploadMenuOpen && (
-                <div className={styles.uploadPopover} role="menu" aria-label="选择上传归属">
-                  <p className={styles.popoverGroupTitle}>上传至</p>
+                <div className={styles.uploadPopover} role="menu" aria-label={tx("上传到哪里")}>
+                  <p className={styles.popoverGroupTitle}>{tx("上传到")}</p>
                   <button
                     type="button"
                     role="menuitem"
@@ -708,20 +581,28 @@ export function MaterialLibrary({
           </div>
         </header>
 
-        {/* 分类胶囊行（参照图 2/3/4 的 `推荐 收藏 文件夹 图像 全部`） */}
-        <div className={styles.categoryRow} role="tablist" aria-label={tx("资料分类")}>
-          {categoryPills.map((pill) => (
-            <button
-              key={pill.id}
-              type="button"
-              role="tab"
-              aria-selected={pill.active}
-              className={cx(styles.categoryPill, pill.active && styles.categoryPillActive)}
-              onClick={pill.onSelect}
-            >
-              {tx(pill.label)}
-            </button>
-          ))}
+        <div className={styles.filters}>
+          <div className={styles.categoryRow} role="group" aria-label={tx("按学习空间筛选")}>
+            {scopeOptions.map((option) => (
+              <button key={option.id} type="button" aria-pressed={scopeFilter === option.id}
+                className={cx(styles.categoryPill, scopeFilter === option.id && styles.categoryPillActive)}
+                onClick={() => setScopeFilter(option.id)}>
+                {option.color && <span className={styles.scopeDot} style={{ background: option.color }} aria-hidden />}
+                {option.label}
+              </button>
+            ))}
+          </div>
+          {(kindsHere.length > 1 || kindFilter !== "all") && (
+            <div className={cx(styles.categoryRow, styles.kindRow)} role="group" aria-label={tx("按文件类型筛选")}>
+              {(["all", ...kindsHere] as KindFilter[]).map((kind) => (
+                <button key={kind} type="button" aria-pressed={kindFilter === kind}
+                  className={cx(styles.categoryPill, kindFilter === kind && styles.categoryPillActive)}
+                  onClick={() => setKindFilter(kind)}>
+                  {kind === "all" ? tx("全部类型") : tx(KIND_LABELS[kind])}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {scopeKey !== undefined && (
@@ -836,7 +717,7 @@ export function MaterialLibrary({
               </div>
             )}
             {scopeKey !== undefined && folders.children().map((folder) => (
-              <article key={folder.id} className={cx(styles.gridCard, styles.folderCard, dropTarget === folder.id && styles.dropTarget)}
+              <article key={folder.id} data-keep-panel className={cx(styles.gridCard, styles.folderCard, dropTarget === folder.id && styles.dropTarget)}
                 draggable onDragStart={(event) => startDrag(event, "folder", folder.id)} {...dropProps(folder.id)}>
                 <div className={styles.gridCardTop}>
                   <input type="checkbox" className={folderStyles.check}
@@ -863,7 +744,7 @@ export function MaterialLibrary({
               const space = doc.subjectId ? subjectMap[doc.subjectId] : null;
               return (
                 <article
-                  key={doc.id}
+                  key={doc.id} data-keep-panel
                   className={cx(styles.gridCard, menuDocId === doc.id && styles.cardMenuOpen)}
                   draggable={scopeKey !== undefined}
                   onDragStart={(event) => startDrag(event, "material", doc.id)}
@@ -897,7 +778,7 @@ export function MaterialLibrary({
                     }}
                     title={t("materials.preview")}
                   >
-                    <FileKindIcon kind={doc.kind} size="lg" />
+                    <MaterialCover id={doc.id} client={client} fallback={<FileKindIcon kind={doc.kind} size="lg" />} />
                   </div>
 
                   <div className={styles.gridCardFoot}>
@@ -970,7 +851,7 @@ export function MaterialLibrary({
                 </li>
               )}
               {scopeKey !== undefined && folders.children().map((folder) => (
-                <li key={folder.id} className={cx(styles.listRow, dropTarget === folder.id && styles.dropTarget)}
+                <li key={folder.id} data-keep-panel className={cx(styles.listRow, dropTarget === folder.id && styles.dropTarget)}
                   draggable onDragStart={(event) => startDrag(event, "folder", folder.id)} {...dropProps(folder.id)}>
                   <div className={styles.listRowMain} onClick={() => folders.setCurrentId(folder.id)}>
                     <input type="checkbox" className={folderStyles.check}
@@ -999,7 +880,7 @@ export function MaterialLibrary({
               {filteredDocs.map((doc) => {
                 const space = doc.subjectId ? subjectMap[doc.subjectId] : null;
                 return (
-                  <li key={doc.id} className={cx(styles.listRow, menuDocId === doc.id && styles.cardMenuOpen)}
+                  <li key={doc.id} data-keep-panel className={cx(styles.listRow, menuDocId === doc.id && styles.cardMenuOpen)}
                     draggable={scopeKey !== undefined} onDragStart={(event) => startDrag(event, "material", doc.id)}>
                     <div
                       className={styles.listRowMain}
@@ -1083,7 +964,7 @@ export function MaterialLibrary({
         )}
       </div>
       <MaterialPreviewPanel material={previewDoc} onClose={() => setPreviewDoc(null)} />
-      {movingDoc && (
+      <Leave>{movingDoc && (
         <MaterialMoveDialog
           material={movingDoc}
           subjectId={movingDoc.subjectId ?? null}
@@ -1093,8 +974,8 @@ export function MaterialLibrary({
           onClose={() => setMovingDoc((current) => current?.id === movingDoc.id ? null : current)}
           onMove={(targetId, folderId) => moveDocument(movingDoc, targetId, folderId ?? null)}
         />
-      )}
-      {batchMoving && (
+      )}</Leave>
+      <Leave>{batchMoving && (
         <MaterialMoveDialog
           subjectId={scopeKey ?? null}
           materialIds={[...folders.selectedMaterials]}
@@ -1108,8 +989,8 @@ export function MaterialLibrary({
             setBatchMoving(false);
           }}
         />
-      )}
-      {folders.movingFolder && (
+      )}</Leave>
+      <Leave>{folders.movingFolder && (
         <MaterialMoveDialog
           folder={folders.movingFolder}
           subjectId={scopeKey ?? null}
@@ -1118,15 +999,15 @@ export function MaterialLibrary({
           onClose={() => folders.setMovingFolder(null)}
           onMove={async (_targetId, folderId) => { await folders.moveFolder(folders.movingFolder!.id, folderId ?? null, true); }}
         />
-      )}
-      {folders.deletingFolder && (
+      )}</Leave>
+      <Leave>{folders.deletingFolder && (
         <FolderDeleteDialog
           folder={folders.deletingFolder}
           materialCount={folders.materialCount(folders.deletingFolder.id, documents)}
           onCancel={() => folders.setDeletingFolder(null)}
           onDelete={async (mode) => { await folders.deleteFolder(folders.deletingFolder!.id, mode, true); }}
         />
-      )}
+      )}</Leave>
       </div>
     </section>
   );

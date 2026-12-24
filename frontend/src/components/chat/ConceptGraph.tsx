@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { X } from "lucide-react";
 import { useI18n } from "@/components/LanguageProvider";
+import { useDismissablePanel } from "@/hooks/useDismissablePanel";
 import { toApiError } from "@/lib/api/errors";
 import { chatApi } from "@/lib/chat/api";
 import { conceptGraphApi, type ConceptGraphResult, type FogConcept } from "@/lib/chat/conceptGraph";
@@ -38,6 +39,9 @@ interface GraphNode {
   x: number;
   y: number;
 }
+
+/** 各环的起始角错开，免得三环的点和字都挤在同一条半径上 */
+const RING_TURN: Record<Ring, number> = { inner: 0, mid: 0.45, outer: 0.2 };
 
 const TYPE_LABEL: Record<GraphKind, string> = {
   mastery: "掌握记录",
@@ -110,7 +114,7 @@ function nodeRadius(count: number, radius: number) {
 function place(partial: Omit<GraphNode, "x" | "y">[]): GraphNode[] {
   const sorted = [...partial].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return sorted.map((node, index) => {
-    const angle = -Math.PI / 2 + (2 * Math.PI * index) / sorted.length;
+    const angle = -Math.PI / 2 + (2 * Math.PI * (index + RING_TURN[node.ring])) / sorted.length;
     const radius = RADIUS[node.ring];
     return { ...node, x: CX + Math.cos(angle) * radius, y: CY + Math.sin(angle) * radius };
   });
@@ -192,21 +196,7 @@ function levelsByNode(knowledge: KnowledgePoint[], fog: FogConcept[]) {
   return levels;
 }
 
-function NodeMasteryBadge({ label, ink, level, text }: {
-  label: ReturnType<typeof labelOf>; ink: number; level: MasteryLevel; text: string;
-}) {
-  const width = (10 + Array.from(text).reduce((sum, char) => sum + (char.charCodeAt(0) > 127 ? 8 : 4.5), 0)) * ink;
-  const x = label.x - (label.anchor === "end" ? width : label.anchor === "middle" ? width / 2 : 0);
-  const y = label.y + (label.lines.length - 1) * label.lineHeight + 14 * ink;
-  return (
-    <g className={styles.nodeBadge} data-level={level} aria-hidden="true">
-      <rect x={x} y={y - 6 * ink} width={width} height={12 * ink} rx={6 * ink} />
-      <text x={x + width / 2} y={y} textAnchor="middle" dominantBaseline="central">{text}</text>
-    </g>
-  );
-}
-
-export function labelOf(node: Pick<GraphNode, "ring" | "label" | "x" | "y">, count: number, ink = 1, badged = false) {
+export function labelOf(node: Pick<GraphNode, "ring" | "label" | "x" | "y">, count: number, ink = 1) {
   const radius = RADIUS[node.ring];
   const next = node.ring === "inner" ? RADIUS.mid : node.ring === "mid" ? RADIUS.outer : null;
   const dot = nodeRadius(count, radius) * Math.min(ink, 1.8);
@@ -230,13 +220,13 @@ export function labelOf(node: Pick<GraphNode, "ring" | "label" | "x" | "y">, cou
     : Math.min(canvasMax, gap);
   const maxUnits = Math.max(4, Math.min(12, Math.floor(horizRoom / (11.5 * ink))));
   const arc = count <= 1 ? VB : 2 * labelR * Math.sin(Math.PI / count);
-  // 窄面板里字相对环距更大（ink 高），两行加小标会压到邻环，保持单行
+  // 窄面板里字相对环距更大（ink 高），两行会压到邻环，保持单行
   const maxLines = arc >= 56 * ink && ink <= 1.7 ? 2 : 1;
   const lineHeight = 13 * ink;
   const wrapped = wrapLabelText(node.label, maxUnits, maxLines);
-  // 顶部正中的标签向上抬起，给第二行和掌握度小标留位置，避免压到圆点。
+  // 顶部正中的标签向上抬起，给第二行留位置，避免压到圆点。
   const y = anchor === "middle" && sin < 0
-    ? baseY - (wrapped.lines.length - 1) * lineHeight - (badged ? 11 * ink : 0)
+    ? baseY - (wrapped.lines.length - 1) * lineHeight
     : baseY;
   return {
     text: wrapped.lines.join(""),
@@ -251,6 +241,61 @@ export function labelOf(node: Pick<GraphNode, "ring" | "label" | "x" | "y">, cou
   };
 }
 
+interface Box { x: number; y: number; w: number; h: number }
+type LabelSpot = ReturnType<typeof labelOf>;
+
+/** 数字越小越先占位置 */
+const LABEL_PRIORITY: Record<GraphKind, number> = { misconception: 0, "open-thread": 1, mastery: 2, "resolved-thread": 3, fog: 4 };
+
+function labelBox(label: LabelSpot, ink: number): Box {
+  const w = Math.max(...label.lines.map(visualWidth)) * 11 * ink;
+  const x = label.x - (label.anchor === "end" ? w : label.anchor === "middle" ? w / 2 : 0);
+  return { x, y: label.y - label.lineHeight / 2, w, h: label.lineHeight * label.lines.length };
+}
+
+const overlaps = (a: Box, b: Box, gap: number) =>
+  a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+
+/**
+ * 给每个标签找一个不压圆点、不压别的字的位置：先试朝外的默认位置，再试上下左右。
+ * 都放不下就先不画，悬停、聚焦或选中时再显示；放大视图后地方变大，会自动补回来。
+ */
+export function placeLabels(
+  nodes: readonly Pick<GraphNode, "id" | "kind" | "ring" | "label" | "x" | "y">[], ink: number, hubRadius: number,
+): Map<string, { label: LabelSpot; visible: boolean }> {
+  const counts = { inner: 0, mid: 0, outer: 0 };
+  for (const node of nodes) counts[node.ring] += 1;
+  const base = new Map(nodes.map((node) => [node.id, labelOf(node, counts[node.ring], ink)]));
+  const dots = nodes.map((node) => {
+    const r = base.get(node.id)!.dot;
+    return { x: node.x - r, y: node.y - r, w: r * 2, h: r * 2 };
+  });
+  const taken: Box[] = [{ x: CX - hubRadius, y: CY - hubRadius, w: hubRadius * 2, h: hubRadius * 2 }, ...dots];
+  const placed = new Map<string, { label: LabelSpot; visible: boolean }>();
+  for (const node of [...nodes].sort((a, b) => LABEL_PRIORITY[a.kind] - LABEL_PRIORITY[b.kind])) {
+    const first = base.get(node.id)!;
+    const wrapped = wrapLabelText(node.label, 9, 1);
+    const line = { ...first, text: wrapped.lines.join(""), lines: wrapped.lines, truncated: wrapped.truncated };
+    const side = first.dot + 6 * ink;
+    const drop = first.dot + 10 * ink;
+    const spots: LabelSpot[] = [
+      first,
+      { ...line, x: node.x, y: node.y + drop, anchor: "middle" },
+      { ...line, x: node.x, y: node.y - drop, anchor: "middle" },
+      { ...line, x: node.x + side, y: node.y, anchor: "start" },
+      { ...line, x: node.x - side, y: node.y, anchor: "end" },
+    ];
+    const fit = spots.find((spot) => {
+      const box = labelBox(spot, ink);
+      return box.x >= 4 && box.x + box.w <= VB - 4 && box.y >= 4 && box.y + box.h <= VB - 4
+        && !taken.some((other) => overlaps(box, other, 2 * ink));
+    });
+    if (fit) taken.push(labelBox(fit, ink));
+    placed.set(node.id, { label: fit ?? first, visible: Boolean(fit) });
+  }
+  return placed;
+}
+
 function linkedThreads(nodeId: string, insights: SubjectInsights, edges: Array<[string, string]>) {
   const neighbor = new Set<string>([nodeId]);
   for (const [a, b] of edges) {
@@ -260,10 +305,14 @@ function linkedThreads(nodeId: string, insights: SubjectInsights, edges: Array<[
   return insights.threads.filter((thread) => neighbor.has(thread.id) || thread.memoryIds.some((id) => neighbor.has(id)));
 }
 
-function Mark({ kind }: { kind: GraphKind }) {
+/** 学过的点：确认掌握才用绿色，证据还不够的用灰色，免得绿点旁边写着「未掌握」 */
+const isConfirmed = (level: MasteryLevel | null | undefined) => level === undefined || level === "mastered";
+
+function Mark({ kind }: { kind: GraphKind | "unsure" }) {
   return (
     <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden>
       {kind === "mastery" && <circle cx="6" cy="6" r="3.2" className={styles.solidGreen} />}
+      {kind === "unsure" && <circle cx="6" cy="6" r="3.2" className={styles.solidGrey} />}
       {kind === "misconception" && <circle cx="6" cy="6" r="3.2" className={cx(styles.solidRed, styles.breathe)} />}
       {kind === "open-thread" && (
         <circle cx="6" cy="6" r="3.2" className={styles.half} strokeDasharray={`${Math.PI * 3.2} ${Math.PI * 3.2}`} transform="rotate(-90 6 6)" />
@@ -395,6 +444,8 @@ export function ConceptGraph({
   }, [showGraph]);
 
   const selectedNode = graph?.nodes.find((node) => node.id === selected) ?? null;
+  const drawerRef = useRef<HTMLElement>(null);
+  useDismissablePanel(Boolean(selectedNode && insights), drawerRef, () => setSelected(null));
   const name = insights?.subject.name || subjectName;
   const settled = graph?.nodes.filter((node) => node.ring === "inner").length ?? 0;
   const pending = graph?.nodes.filter((node) => node.ring === "mid").length ?? 0;
@@ -402,8 +453,19 @@ export function ConceptGraph({
   const masteryShare = points?.length ? points.filter((point) => point.level === "mastered").length / points.length : 0;
   const progress = 2 * Math.PI * 40;
 
-  const showTip = (event: { clientX: number; clientY: number }, full: string, truncated: boolean) => {
-    if (!truncated) {
+  /** 放大时字号在屏幕上保持不变，腾出来的地方用来多显示几个标签 */
+  const labelInk = Math.max(0.6, Math.round((ink / Math.max(1, cam.k)) * 10) / 10);
+  const spots = graph && placeLabels(graph.nodes, labelInk, 58 * hubScale);
+  const levelOf = (id: string) => {
+    if (!levels) return undefined;
+    const level = levels.get(id);
+    return level === undefined ? "insufficient_evidence" as const : level;
+  };
+  const learned = graph?.nodes.filter((node) => node.ring === "inner") ?? [];
+  const confirmed = learned.filter((node) => isConfirmed(levelOf(node.id))).length;
+
+  const showTip = (event: { clientX: number; clientY: number }, full: string, needed: boolean) => {
+    if (!needed) {
       setTip(null);
       return;
     }
@@ -437,12 +499,12 @@ export function ConceptGraph({
   return (
     <div className={styles.root}>
       <div className={styles.toolbar}>
-        <span className={styles.muted}>{fogLoading ? tx("正在推演外环") : fog?.degraded ? tx("外环未生成") : tx("三环拓扑")}</span>
+        <span className={styles.muted}>{fogLoading ? tx("正在推演接下来学什么") : fog?.degraded ? tx("「待解锁」还没生成") : tx("由内到外：学过 · 在攻克 · 待解锁")}</span>
         <span className={styles.toolbarSpacer} />
         <button type="button" className={styles.toolBtn} onClick={() => void reload(true)} disabled={fogLoading}>{tx("刷新")}</button>
         <button type="button" className={styles.toolBtn} onClick={() => setCam(IDENTITY)}>{tx("重置视图")}</button>
       </div>
-      {fog?.notice && <p className={styles.notice} role="status">{fog.notice}</p>}
+      {fog?.notice && <p className={styles.notice} role="status">{tx(fog.notice)}</p>}
       {insightsError && !insights ? (
         <div className={styles.message} role="alert">
           <p>{insightsError}</p>
@@ -454,7 +516,7 @@ export function ConceptGraph({
         <div className={styles.empty}>
           <strong>{tx("讲过的概念会画在这里。")}</strong>
           {onStart && <button type="button" className={styles.toolBtn} onClick={onStart}>{tx("去主线讲一讲")}</button>}
-          {fogLoading && <p className={styles.muted}>{tx("正在根据空间目标推演外环…")}</p>}
+          {fogLoading && <p className={styles.muted}>{tx("正在根据空间目标推演接下来学什么…")}</p>}
         </div>
       ) : (
         <>
@@ -499,7 +561,7 @@ export function ConceptGraph({
                 setSelected(null);
               }}
             >
-              <g transform={`translate(${cam.x} ${cam.y}) scale(${cam.k})`}>
+              <g transform={`translate(${cam.x} ${cam.y}) scale(${cam.k})`} style={{ "--ink": labelInk } as CSSProperties}>
                 <circle cx={CX} cy={CY} r={RADIUS.inner} className={styles.guide} />
                 <circle cx={CX} cy={CY} r={RADIUS.mid} className={styles.guide} />
                 <circle cx={CX} cy={CY} r={RADIUS.outer} className={cx(styles.guide, styles.guideOuter)} />
@@ -521,19 +583,19 @@ export function ConceptGraph({
                     transform={`rotate(-90 ${CX} ${CY})`}
                   />
                 )}
-                <text x={CX} y={CY} dominantBaseline="central" className={styles.centerName}>{truncate(name, 6)}</text>
+                <text x={CX} y={CY} dominantBaseline="central" className={styles.centerName}>{truncate(name.replace(/(?<=.{2})[（(].*$/, ""), 6)}</text>
                 <title>{name}</title>
                 {graph.nodes.map((node) => {
-                  const count = graph.nodes.filter((item) => item.ring === node.ring).length;
                   const on = selected === node.id;
-                  const associatedLevel = levels?.get(node.id);
-                  const level = levels && associatedLevel === undefined ? "insufficient_evidence" : associatedLevel;
+                  const level = levelOf(node.id);
                   const badge = level ? t(`knowledge.${level}`) : "";
-                  const label = labelOf(node, count, ink, Boolean(level));
+                  const { label, visible } = spots!.get(node.id)!;
+                  const tipText = [label.full, badge].filter(Boolean).join(" · ");
                   return (
                     <g
                       key={node.id}
                       data-node={node.id}
+                      data-level={level ?? undefined}
                       className={styles.node}
                       tabIndex={0}
                       role="button"
@@ -551,12 +613,12 @@ export function ConceptGraph({
                           setSelected(node.id);
                         }
                       }}
-                      onMouseEnter={(event) => showTip(event, label.full, label.truncated)}
+                      onMouseEnter={(event) => showTip(event, tipText, label.truncated || !visible || Boolean(badge))}
                       onMouseLeave={() => setTip(null)}
                       onFocus={(event) => {
                         if (typeof event.currentTarget.getBoundingClientRect !== "function") return;
                         const rect = event.currentTarget.getBoundingClientRect();
-                        showTip({ clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }, label.full, label.truncated);
+                        showTip({ clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }, tipText, label.truncated || !visible || Boolean(badge));
                       }}
                       onBlur={() => setTip(null)}
                     >
@@ -578,18 +640,17 @@ export function ConceptGraph({
                           cy={node.y}
                           r={label.dot}
                           className={cx(
-                            node.kind === "misconception" ? styles.solidRed : node.kind === "fog" ? styles.fogNode : styles.solidGreen,
+                            node.kind === "misconception" ? styles.solidRed : node.kind === "fog" ? styles.fogNode
+                              : isConfirmed(level) ? styles.solidGreen : styles.solidGrey,
                             node.kind === "misconception" && styles.breathe,
                           )}
                         />
                       )}
-                      <text x={label.x} y={label.y} textAnchor={label.anchor} dominantBaseline="central" className={styles.label}>
-                        <title>{label.full}</title>
+                      {(visible || on) && <text x={label.x} y={label.y} textAnchor={label.anchor} dominantBaseline="central" className={styles.label}>
                         {label.lines.length === 1 ? label.lines[0] : label.lines.map((line, index) => (
                           <tspan key={index} x={label.x} dy={index === 0 ? 0 : label.lineHeight}>{line}</tspan>
                         ))}
-                      </text>
-                      {level && <NodeMasteryBadge label={label} ink={ink} level={level} text={badge} />}
+                      </text>}
                     </g>
                   );
                 })}
@@ -597,7 +658,7 @@ export function ConceptGraph({
             </svg>
             {tip && <div className={styles.tip} style={{ left: tip.x, top: tip.y }}>{tip.text}</div>}
             {selectedNode && insights && (
-              <aside className={styles.drawer} aria-label={tx("节点详情")} onClick={(event) => event.stopPropagation()}>
+              <aside ref={drawerRef} className={styles.drawer} aria-label={tx("节点详情")} onClick={(event) => event.stopPropagation()}>
                 <header className={styles.drawerHead}>
                   <h2>{selectedNode.label}</h2>
                   <button type="button" className={styles.close} aria-label={tx("关闭详情")} onClick={() => setSelected(null)}>
@@ -606,6 +667,7 @@ export function ConceptGraph({
                 </header>
                 <div className={styles.body}>
                   <span className={cx(styles.badge, badgeClass(selectedNode.kind))}>{tx(TYPE_LABEL[selectedNode.kind])}</span>
+                  {levelOf(selectedNode.id) && <span className={styles.badge}>{t(`knowledge.${levelOf(selectedNode.id)!}`)}</span>}
                   <p className={styles.summary}>{selectedNode.summary || tx("还没有摘要。")}</p>
                   {selectedNode.kind === "misconception" && selectedNode.quotes.length > 0 && (
                     <section>
@@ -635,7 +697,8 @@ export function ConceptGraph({
             )}
           </div>
           <div className={styles.legend}>
-            <span className={styles.legendItem}><Mark kind="mastery" />{tx("掌握记录")}</span>
+            <span className={styles.legendItem}><Mark kind="mastery" />{tx("已掌握 {count}", { count: confirmed })}</span>
+            <span className={styles.legendItem} title={tx("学过，但证据还不够，做一道题就能确认")}><Mark kind="unsure" />{tx("待确认 {count}", { count: learned.length - confirmed })}</span>
             <span className={styles.legendItem}><Mark kind="misconception" />{tx("误区 {count}", { count: counts.misconception })}</span>
             <span className={styles.legendItem}><Mark kind="open-thread" />{tx("进行中 {count}", { count: counts["open-thread"] })}</span>
             <span className={styles.legendItem}><Mark kind="fog" />{tx("待解锁 {count}", { count: counts.fog })}</span>

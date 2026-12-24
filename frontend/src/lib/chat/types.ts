@@ -23,7 +23,7 @@ export interface KnowledgePoint {
 }
 export type LearnerMemoryStatus = "suspected" | "needs_review" | "improving" | "resolved" | "observed" | "uncertain";
 export type Level = "beginner" | "some" | "fluent" | "exam";
-export type ConversationKind = "chat" | "main" | "thread";
+export type ConversationKind = "chat" | "main" | "thread" | "assistant";
 export type ThreadStatus = "open" | "resolved";
 export type SpaceMaterialDisposition = "general" | "delete";
 
@@ -202,11 +202,16 @@ export interface MemoryChange {
   memory: LearnerMemory;
 }
 
-/** 通用用户记忆（USER / MEMORY）的一次写入；只用于「已写入用户记忆」提示 */
+/** 回复触发的一次记忆写入：通用记忆（USER / MEMORY）或学习空间的 Memory.md（SPACE） */
 export interface MemoryWriteItem {
   id: string;
-  layer: "USER" | "MEMORY";
+  layer: "USER" | "MEMORY" | "SPACE";
   content: string;
+  /** 缺省表示新增 */
+  action?: "patch" | "remove";
+  oldText?: string;
+  /** 只有 SPACE 带，撤销时用 */
+  subjectId?: string;
   sourceSpaces?: string[];
 }
 
@@ -252,19 +257,25 @@ export interface CustomSkillDraft {
   triggerKeywords: string;
   description: string;
   content: string;
+  /** 只用于这个学习空间；null 表示通用 */
+  subjectId: string | null;
 }
 
 export interface CustomSkill extends CustomSkillDraft {
   id: string;
   enabled: boolean;
   source: "manual" | "ai" | "community";
+  useCount: number;
+  lastUsedAt: string | null;
+  /** 对某个内置技能的补充时，是那个技能的 ID */
+  extends: string | null;
 }
 
 export interface CustomSkillVersion {
   id: string;
   action: "legacy" | "create" | "edit" | "patch" | "disable" | "enable" | "restore" | "undo";
   createdAt: string;
-  snapshot: Omit<CustomSkill, "id">;
+  snapshot: Omit<CustomSkill, "id" | "subjectId" | "useCount" | "lastUsedAt" | "extends">;
 }
 
 export interface SkillImportPreview {
@@ -290,6 +301,15 @@ export interface SkillWriteItem {
   description: string;
   content: string;
   revoked: boolean;
+  /** 补充的是哪个内置技能 */
+  extends: string | null;
+}
+
+/** 对话结束后才学到的做法，要补到已经显示出来的那条回复下面 */
+export interface LateSkillWrite {
+  conversationId: string;
+  messageId: string;
+  write: SkillWriteItem;
 }
 
 export interface TokenUsage {
@@ -375,6 +395,31 @@ export interface ReviewProposalItem {
   missed: boolean;
 }
 
+export type StudySuggestionReason =
+  | "repeated_misconception"
+  | "misconception"
+  | "quiz_wrong"
+  | "low_mastery"
+  | "deadline_soon";
+
+export interface StudySuggestionEvidence {
+  kind: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface StudySuggestion {
+  id: string;
+  subjectId: string | null;
+  subjectName: string | null;
+  topic: string;
+  reasons: StudySuggestionReason[];
+  evidence: StudySuggestionEvidence[];
+  minutes: number;
+  advice: string;
+  taskId: string | null;
+}
+
 export interface ReviewProposal {
   status: "pending" | "confirmed" | "deferred";
   items: ReviewProposalItem[];
@@ -397,6 +442,8 @@ export interface ChatMessage {
   /** 该条回复触发的通用记忆写入；历史消息可能没有此字段 */
   memoryWrites?: MemoryWriteItem[];
   skillWrites?: SkillWriteItem[];
+  /** 这条回复照着做的、AI 从用户那里学到的做法 */
+  usedSkills?: Array<{ id: string; name: string }>;
   usedMemoryIds: string[];
   suggestedProblemId: string | null;
   sources: SourceReference[];
@@ -408,20 +455,34 @@ export interface ChatMessage {
   toolContextSummary?: string;
   pendingApproval: ToolApproval | null;
   preferencePrompt: { id: string; text: string; content: string } | null;
-  nextActions: Array<"quiz" | "schedule" | "save_note" | "weak_points">;
+  nextActions: Array<"quiz" | "schedule" | "save_note">;
   threadSummary: ThreadSummary | null;
   checkpointAvailable?: boolean;
   checkpointBlockedReason?: string | null;
   threadProposals?: ThreadProposal[];
   reviewProposal?: ReviewProposal | null;
   routeDraft?: RouteDraft | null;
+  studySuggestions: StudySuggestion[];
   /** 主线用户消息下要展示的支线卡；标题与状态按 id 从支线列表实时取 */
   dispatchedThreads?: Array<{ threadId: string }>;
   /** 隐藏的系统事件消息（如支线汇报唤醒协调者），学习者看不到 */
   systemEvent?: SystemEvent | null;
   spaceOutlineCard?: boolean;
   planChanges?: PlanChange[];
+  /** AI 这次回复要做的几件事；没列就是 null */
+  taskList?: TaskList | null;
   createdAt: string;
+}
+
+export interface TaskStep {
+  title: string;
+  status: "pending" | "in_progress" | "completed" | "skipped";
+}
+
+/** 只属于一条回复，和跨多轮的学习计划（plan.ts）是两回事 */
+export interface TaskList {
+  intro: string;
+  steps: TaskStep[];
 }
 
 /** AI 生成或修改出来的文件（docx / pptx / xlsx / pdf / md），可以下载 */
@@ -535,4 +596,5 @@ export type StreamEvent =
   | { type: "tool_start"; id: string; name: string; arguments: string }
   | { type: "tool_end"; id: string; name: string; ok: boolean; output: string }
   | { type: "tool_approval"; id: string; name: string; arguments: string }
-  | { type: "plan"; plan: LearningPlan };
+  | { type: "plan"; plan: LearningPlan }
+  | { type: "tasks"; taskList: TaskList };

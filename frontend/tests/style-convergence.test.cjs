@@ -83,7 +83,6 @@ const fadeModules = {
   [component('settings/Settings.module.css')]: ['fade-in', 'var(--t-hover) var(--ease-out)'],
   [component('chat/CreateSpaceDialog.module.css')]: ['backdrop-fade', 'var(--t-ui) var(--ease-out)'],
   [component('settings/EditorDialog.module.css')]: ['backdrop-in', 'var(--t-hover) var(--ease-out)'],
-  [component('chat/SubjectPage.module.css')]: ['tab-label-in', 'var(--t-enter) var(--ease) backwards'],
   [component('chat/PlanBar.module.css')]: ['fadeIn', 'var(--t-ui) var(--ease-out) both'],
   [component('chat/Composer.module.css')]: ['ghost-fade', 'var(--t-hover) var(--ease-out)'],
   [component('chat/CheatSheet.module.css')]: ['fade', 'var(--t-hover) var(--ease-out)'],
@@ -106,12 +105,13 @@ const darkValues = {
   'bg-hover': 'rgb(255 250 240 / 5%)',
   'bg-active': 'rgb(255 250 240 / 8%)',
   'bg-user-bubble': '#2a2824',
+  'bg-bubble': '#34312c',
   border: 'rgb(255 250 240 / 8%)',
   'border-subtle': 'rgb(255 250 240 / 5%)',
   'border-strong': 'rgb(255 250 240 / 12%)',
   text: '#ecebe6',
   'text-secondary': '#a3a097',
-  'text-tertiary': '#86837b',
+  'text-tertiary': '#96938a',
   'ink-solid': '#ecebe6',
   'ink-solid-hover': '#d9d7d0',
   'on-ink': '#1a1917',
@@ -159,12 +159,12 @@ test('Markdown enables CJK typography only in reading content and excludes code,
   assert.doesNotMatch(body.body, /text-spacing-trim|text-autospace/, 'global body must stay untouched');
 });
 
-test('37 dark tokens keep exact values, one source and literal-free activation mappings', () => {
+test('38 dark tokens keep exact values, one source and literal-free activation mappings', () => {
   const lightRoot = block(globals, ':root {');
   const darkRoot = block(globals, ':root {', lightRoot.end);
   const darkDeclarations = customDeclarations(globals).filter(([name]) => name.startsWith('--dark-'));
-  assert.equal(Object.keys(darkValues).length, 37);
-  assert.equal(darkDeclarations.length, 37, 'each dark source token must be declared exactly once');
+  assert.equal(Object.keys(darkValues).length, 38);
+  assert.equal(darkDeclarations.length, 38, 'each dark source token must be declared exactly once');
   assert.deepEqual(
     darkDeclarations.map(([name]) => name).sort(),
     Object.keys(darkValues).map((name) => `--dark-${name}`).sort(),
@@ -253,14 +253,13 @@ test('all 18 spin modules use kg-spin without losing cycles or removing other ke
   assert.match(messageList, /animation:\s*global\(kg-spin\)\s+2s linear infinite/);
 });
 
-test('all 7 fade modules use kg-fade-in and remove only their old pure-fade definitions', () => {
-  assert.equal(Object.keys(fadeModules).length, 7);
+test('all 6 fade modules use kg-fade-in and remove only their old pure-fade definitions', () => {
+  assert.equal(Object.keys(fadeModules).length, 6);
   for (const [file, [original, parameters]] of Object.entries(fadeModules)) {
     const css = assertGlobalAnimation(file, 'kg-fade-in', parameters);
     assertRemovedKeyframe(css, original, file);
   }
   assert.match(read(component('chat/PlanBar.module.css')), /global\(kg-fade-in\)[^;]*both/);
-  assert.match(read(component('chat/SubjectPage.module.css')), /global\(kg-fade-in\)[^;]*backwards/);
 });
 
 test('all 4 slide modules use kg-slide-in-right with their original distances and timing', () => {

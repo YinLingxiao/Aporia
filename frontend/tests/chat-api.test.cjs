@@ -281,6 +281,15 @@ test('memory_write events keep valid entries and persist by reply when the histo
   assert.equal(await chatApi.deleteAgentMemory('note/1'), undefined);
 });
 
+test('space memory writes keep their space so undo reaches the right endpoint', async () => {
+  global.fetch = async () => json({ id: 'c3', messages: [{ id: 'm3', role: 'assistant', content: '好', status: 'complete',
+    memory_writes: [{ id: 'smem-1', layer: 'SPACE', content: '[结论] 新', action: 'patch', old_text: '[疑问] 旧', subject_id: 's1' }] }] });
+  const [write] = (await chatApi.getConversation('c3')).messages[0].memoryWrites;
+  assert.deepEqual(write, {
+    id: 'smem-1', layer: 'SPACE', content: '[结论] 新', action: 'patch', oldText: '[疑问] 旧', subjectId: 's1',
+  });
+});
+
 test('source references keep space/general and tolerate old messages', async () => {
   global.fetch = async () => json({ id: 'c1', subject_id: 's1', messages: [{
     id: 'a1', conversation_id: 'c1', seq: 2, role: 'assistant', kind: 'text', status: 'complete', content: '回答',

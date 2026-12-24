@@ -56,13 +56,6 @@ def guard_gaps(text: str, allowed_misconceptions: set[str]) -> str:
     return WIDGET_RE.sub(fix, text or "")
 
 
-def _awaiting_step_ids(db, conversation_id: str, store) -> set[str]:
-    PlanStore(store)._ensure(db)
-    row = db.execute("SELECT steps_json FROM conversation_plans WHERE conversation_id = ?", (conversation_id,)).fetchone()
-    steps = json.loads(row["steps_json"]) if row else []
-    return {step["id"] for step in steps if step.get("status") == "awaiting_learner"}
-
-
 def sealed_quiz_topics(text: str) -> dict[str, str]:
     """Recover the topic of a pre-mastery quiz from its public widget, if it still exists."""
     topics = {}
@@ -96,7 +89,7 @@ def seal_quizzes(text: str, message_id: str, conversation_id: str, store) -> str
         if isinstance(step_id, str) and step_id:  # 只有会话计划里确在等学习者作答的步骤才挂钩
             if awaiting is None:
                 with store.connection() as db:
-                    awaiting = _awaiting_step_ids(db, conversation_id, store)
+                    awaiting = PlanStore(store).quiz_step_ids(db, conversation_id)
             step_id = step_id if step_id in awaiting else None
         else:
             step_id = None

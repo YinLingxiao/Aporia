@@ -30,8 +30,11 @@ function sanitize(value: unknown): MemoryWriteItem[] {
     if (typeof record.id !== "string" || !record.id) return [];
     return [{
       id: record.id,
-      layer: record.layer === "MEMORY" ? "MEMORY" : "USER",
+      layer: record.layer === "MEMORY" || record.layer === "SPACE" ? record.layer : "USER",
       content: typeof record.content === "string" ? record.content : "",
+      ...(record.action === "patch" || record.action === "remove" ? { action: record.action } : {}),
+      ...(typeof record.oldText === "string" ? { oldText: record.oldText } : {}),
+      ...(typeof record.subjectId === "string" ? { subjectId: record.subjectId } : {}),
       ...(Array.isArray(record.sourceSpaces) ? { sourceSpaces: record.sourceSpaces.filter((name): name is string => typeof name === "string") } : {}),
     }];
   });

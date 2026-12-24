@@ -327,15 +327,41 @@ test('ConceptGraph expands labels when sparse, wraps to 2 lines within canvas, a
   assert.deepEqual(wrapLabelText('循环队列判满（演示）', 8, 2).lines, ['循环队列判满', '（演示）']);
   assert.deepEqual(wrapLabelText('栈是后进先出（演示）', 4, 2).lines, ['栈是后进', '先出…']);
 
-  // 顶部正中节点的小标在标签下方 14*ink 处，仍要在圆点之外。
-  const top = labelOf({ ring: 'inner', label: '循环队列判满', x: 430, y: 430 - 132 }, 5, 1.5, true);
-  assert.ok(top.y + (14 + 6) * 1.5 < 430 - 132 - top.dot);
+  // 宽窄面板、疏密不同都不能让显示出来的字互相压住，也不能压住圆点；误区优先占位。
+  const { placeLabels } = loadTs('components/chat/ConceptGraph.tsx', {
+    react: h.react, '@/lib/api/errors': {}, '@/lib/chat/api': {}, '@/lib/chat/conceptGraph': {}, '@/lib/chat/insights': {},
+  });
+  const R = { inner: 132, mid: 230, outer: 318 };
+  const ring = (name, kind, n) => Array.from({ length: n }, (_, i) => {
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+    return { id: `${name}-${i}`, kind, ring: name, label: '循环队列判满条件（演示）', x: 430 + Math.cos(a) * R[name], y: 430 + Math.sin(a) * R[name] };
+  });
+  const units = (text) => Array.from(text).reduce((sum, c) => sum + (c.charCodeAt(0) > 127 ? 1 : 0.58), 0);
+  for (const ink of [1, 1.6, 2.4]) {
+    for (const [a, b, c] of [[1, 1, 1], [5, 4, 6], [12, 10, 12]]) {
+      const nodes = [...ring('inner', 'mastery', a), ...ring('mid', 'misconception', b), ...ring('outer', 'fog', c)];
+      const placed = placeLabels(nodes, ink, 90);
+      assert.equal(placed.size, nodes.length);
+      const boxes = [...placed.values()].filter((item) => item.visible).map(({ label: l }) => {
+        const w = Math.max(...l.lines.map(units)) * 11 * ink;
+        return [l.x - (l.anchor === 'end' ? w : l.anchor === 'middle' ? w / 2 : 0), l.y - l.lineHeight / 2, w, l.lineHeight * l.lines.length];
+      });
+      const dots = nodes.map((n) => { const r = placed.get(n.id).label.dot; return [n.x - r, n.y - r, r * 2, r * 2]; });
+      boxes.forEach((p, i) => {
+        assert.ok(p[0] >= 0 && p[0] + p[2] <= 860, '标签不出画布');
+        for (const q of [...boxes.slice(i + 1), ...dots]) {
+          assert.ok(!(p[0] < q[0] + q[2] && q[0] < p[0] + p[2] && p[1] < q[1] + q[3] && q[1] < p[1] + p[3]), `ink ${ink} 有重叠`);
+        }
+      });
+      const seen = (prefix) => nodes.filter((n) => n.id.startsWith(prefix) && placed.get(n.id).visible).length;
+      assert.ok(seen('mid') > 0, '误区至少要露出名字');
+    }
+  }
 
   // 键盘聚焦也会触发提示。
   const source = read('components/chat/ConceptGraph.tsx');
   assert.match(source, /onFocus=\{\(event\) =>/);
   assert.match(source, /onBlur=\{\(\) => setTip\(null\)\}/);
-  assert.match(source, /label\.y \+ \(label\.lines\.length - 1\) \* label\.lineHeight \+ 14 \* ink/);
 });
 
 test('CheatSheet quiz answers default collapsed, expand reliably on print, restore user state, and tighten print CSS', () => {

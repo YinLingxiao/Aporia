@@ -41,6 +41,7 @@ function renderPane({ profileNotes = notes, openId = null, lang = 'zh' } = {}) {
     }
     if (id === '@/lib/chat/memoryGroups') return groups;
     if (id === '@/lib/chat/api') return { MEMORY_MARKDOWN_NAMES: { user: 'USER.md', memory: 'MEMORY.md' } };
+    if (id === '../LearnedMethods') return { LearnedMethods: () => null };
     if (id === '../MemoryFileTools') return load('components/settings/MemoryFileTools.tsx', resolve);
     if (id === '../SettingsControls') return load('components/settings/SettingsControls.tsx', resolve);
     if (id === './settingsIA') return load('components/settings/settingsIA.ts', resolve);

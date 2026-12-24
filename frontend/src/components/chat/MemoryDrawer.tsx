@@ -13,6 +13,7 @@ import type { MessageKey } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/labels";
 import { Button } from "../ui/Button";
 import styles from "./MemoryDrawer.module.css";
+import { scrollBehavior } from "@/lib/motion";
 
 export const KIND_KEY: Record<MemoryKind, MessageKey> = {
   misconception: "memory.kind.misconception",
@@ -103,7 +104,7 @@ export function MemoryItem({
   useEffect(() => {
     if (!focused) return;
     setOpen(true);
-    ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    ref.current?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
   }, [focused]);
 
   // 来源、依据数、时间和操作只在展开后出现，平时卡片只有标题、状态和一句概括

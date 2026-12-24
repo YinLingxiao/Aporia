@@ -10,9 +10,8 @@ import {
   MODELS_CHANGED_EVENT, modelLibraryApi, parseModelKey,
   type CatalogModel, type ModelLibraryClient, type ProviderPublic,
 } from "@/lib/api/model-library";
-import { API_BASE_URL, type DataSource } from "@/lib/config";
+import type { DataSource } from "@/lib/config";
 import { cx } from "@/lib/cx";
-import { hostOf } from "@/lib/modelProviders";
 import { Button } from "../ui/Button";
 import { EditorDialog } from "./EditorDialog";
 import { ProviderEditor } from "./ProviderEditor";
@@ -222,7 +221,6 @@ export function ModelAccessCard({
     <div className={styles.healthPill}>
       <span className={cx(styles.healthDot, styles[`health_${health}`])} aria-hidden />
       <span>{tx(HEALTH_TEXT[health])}</span>
-      <code className={styles.healthHost}>{hostOf(API_BASE_URL) || API_BASE_URL}</code>
       <button
         type="button"
         className={styles.healthRetry}
@@ -334,7 +332,8 @@ export function ModelAccessCard({
                   />
                   <Button
                     size="sm"
-                    variant="primary"
+                    // 引导页里测试通过后，主按钮让给「开始首次对话」
+                    variant={catalog.length === 0 || (plain && signal.state === "ok") ? "secondary" : "primary"}
                     loading={busy}
                     disabled={busy || catalog.length === 0}
                     onClick={saveAndTest}

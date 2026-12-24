@@ -9,6 +9,7 @@ import { toApiError, type ApiError } from "@/lib/api/errors";
 import { chatApi, type AsideHistoryItem } from "@/lib/chat/api";
 import { Markdown } from "./Markdown";
 import styles from "./AsidePopover.module.css";
+import { motionReduced } from "@/lib/motion";
 
 export type SelectionRect = Pick<DOMRect, "top" | "bottom" | "left" | "right">;
 const EDGE = 8;
@@ -105,11 +106,6 @@ export function asideErrorText(error: ApiError, t: Translate, lang: Language = "
   const message = error.message.trim();
   const readable = lang === "zh" && /[\u4e00-\u9fff]/.test(message) && !CLIENT_FALLBACK.test(message);
   return readable ? message : t("aside.error.generic");
-}
-
-function motionReduced() {
-  return document.documentElement.getAttribute("data-motion") === "reduced"
-    || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 interface AsidePopoverProps {

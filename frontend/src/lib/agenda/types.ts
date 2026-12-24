@@ -3,7 +3,7 @@ import type { DailyTaskLayer } from "@/lib/chat/types";
 
 export type TaskPriority = 1 | 2 | 3 | 4;
 export type TaskStatus = "open" | "done" | "cancelled";
-export type TaskSource = "manual" | "ai_breakdown" | "learning_agent" | "knowledge_review" | "route_milestone" | "daily_task";
+export type TaskSource = "manual" | "ai_breakdown" | "learning_agent" | "knowledge_review" | "route_milestone" | "daily_task" | "assistant";
 
 export interface AgendaTask {
   id: string;

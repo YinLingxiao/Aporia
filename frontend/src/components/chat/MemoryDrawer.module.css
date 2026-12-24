@@ -6,7 +6,7 @@
   padding: 14px 16px 24px;
   overflow-y: auto;
   background: var(--bg-panel);
-  animation: drawer-in 280ms var(--ease-spring);
+  animation: drawer-in var(--t-ui) var(--ease-spring);
 }
 
 @keyframes drawer-in {
@@ -152,7 +152,7 @@
 
 .notesHint {
   color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .noteSection {
@@ -171,7 +171,7 @@
 
 .noteEmpty {
   color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .entry {
@@ -182,7 +182,7 @@
   padding: 6px 8px;
   border-radius: var(--radius);
   background: var(--bg-elevated);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .entryBtns {
@@ -201,7 +201,7 @@
 
 .intro {
   color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: var(--leading-read);
 }
 
@@ -498,7 +498,7 @@
 .reason {
   margin-top: 3px;
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .edit {
@@ -539,5 +539,5 @@
   padding: 8px;
   border-radius: var(--radius);
   background: var(--red-soft);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }

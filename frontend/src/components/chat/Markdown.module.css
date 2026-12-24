@@ -352,15 +352,9 @@
 .tableWrap th,
 .tableWrap td {
   padding: 8px 14px;
-  border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
-}
-
-.tableWrap th:last-child,
-.tableWrap td:last-child {
-  border-right: 0;
 }
 
 .tableWrap tbody tr:last-child td {
@@ -391,12 +385,9 @@
 /* 公式块（KaTeX display） */
 .markdown :global(.katex-display) {
   margin: 0 0 14px;
-  padding: 12px 14px;
+  padding: 4px 0;
   overflow-x: auto;
   overflow-y: hidden;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--bg-subtle);
   scrollbar-color: var(--border-strong) transparent;
   scrollbar-width: thin;
 }

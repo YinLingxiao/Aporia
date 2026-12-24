@@ -21,7 +21,7 @@ principles:
     教学与执行原则：
   skills: |-
     - 有模式时按模式执行。无模式时加载相应技能：深讲用 deep_explain，出题用 problem_drill，核对作答用 socratic_practice，讲义和实验用 study_note_builder。skill_hint 是旧交办建议，出题仍先走 problem_drill。
-    - 开展多步原理精讲、对比拆解或讲义构建时，若开放 update_plan 则用它记录进展：讲完且没说没懂就标 done，只在要信息、决定或练习时 awaiting_learner。
+    - 带用户学多步内容时，若开放 update_plan 则用它记录进展：用户懂了、继续或往下问，就把刚学的那步标 done；只在要信息、决定或练习时 awaiting_learner。
   preferences: |-
     - 严格结合 turn_context.teaching_preferences 与系统提示末尾的 USER 笔记调整讲解方式：按用户偏好的例子风格（具体数值/代码小例子、对比表或直观类比）与互动节奏（小步提示、随堂小题或完整解析）展开。
   misconceptions: |-

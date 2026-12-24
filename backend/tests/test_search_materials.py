@@ -406,3 +406,61 @@ def test_subject_tool_hits_number_within_their_own_family(tmp_path):
     found = search(ctx, "gamma")
     assert {item["document_id"]: item["label"] for item in found} == {own_b.id: "空间资料2", general.id: "通用资料1"}
 
+
+
+def test_referenced_files_from_another_space_are_searchable(tmp_path):
+    store, library, _ = make_library(tmp_path)
+    here = add(library, "本空间.txt", "进程调度的基本概念", SUBJECT)
+    referenced = add(library, "引用的.txt", "进程调度里的时间片轮转", OTHER_SUBJECT)
+    add(library, "没引用的.txt", "进程调度的其他内容", OTHER_SUBJECT)
+    ctx = make_context(store, library, SUBJECT)
+    assert {item["title"] for item in search(ctx, "进程调度")} == {"本空间.txt"}
+    ctx.sources = []
+    ctx.referenced_file_ids = [referenced.id, here.id]
+    found = search(ctx, "进程调度")
+    assert sorted(item["title"] for item in found) == ["引用的.txt", "本空间.txt"]
+    assert len({item["label"] for item in found}) == 2
+    assert len(search(ctx, "进程调度", limit=1)) == 1
+
+
+def test_earlier_file_in_scope_does_not_displace_better_matches(tmp_path):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    from tests.test_acceptance_support import isolated_settings
+
+    found, offered = [], []
+
+    class Searching(FakeChat):
+        async def stream(self, messages, tools=None):
+            self.calls.append(messages)
+            if messages[-1]["role"] == "tool":
+                found.append([item["title"] for item in json.loads(messages[-1]["content"])["results"]])
+            else:
+                offered.append({tool["function"]["name"] for tool in tools or []})
+                if "查" in str(messages[-1]["content"]):
+                    yield "tool_calls", [{"id": f"s{len(self.calls)}", "name": "search_materials",
+                                          "arguments": json.dumps({"query": "银行家算法 安全序列"}, ensure_ascii=False)}]
+                    yield "finish", "tool_calls"
+                    return
+            yield "text", "好的"
+            yield "finish", "stop"
+
+    with TestClient(create_app(isolated_settings(tmp_path), chat_model=Searching())) as client:
+        subject = client.post("/api/subjects", json={"name": "操作系统"}).json()
+        main = subject["main_conversation_id"]
+
+        def upload(name, text):
+            return client.post(f"/api/conversations/{main}/attachments", files={"file": (name, text.encode())}).json()
+
+        def ask(cid, text, key, **extra):
+            assert client.post(f"/api/conversations/{cid}/messages",
+                               json={"content": text, "client_request_id": key, **extra}).status_code == 200
+
+        old = upload("旧讲义.txt", "算法概论。" + "这一节介绍课程安排与考核方式。" * 60)
+        for index in range(5):
+            upload(f"死锁{index}.txt", "银行家算法 安全序列 的计算步骤。" * 3)
+        ask(main, f"[[file:{old['id']}|旧讲义.txt]]\n看看这份", "displace-0001")
+        ask(main, "查一下银行家算法", "displace-0002")
+        assert len(found[-1]) == 5 and "旧讲义.txt" not in found[-1]
+        ask(main, "继续排", "displace-0003", mode="plan")
+        assert "read_document" in offered[-1], "计划模式也能读引用过的文件"

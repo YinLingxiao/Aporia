@@ -27,7 +27,6 @@ export const spaceSettingsPhrases: Record<string, string> = {
   "缓存命中": "Cache hits",
   "学习足迹": "Learning footprint",
   "已完成支线": "Threads done",
-  "专项攻克": "Work on it",
   "Token 用量": "Token usage",
   "读不到用量数据。": "Could not load usage data.",
   "这个空间还没有产生用量。": "No usage in this space yet.",
@@ -88,5 +87,4 @@ export const spaceSettingsPhrases: Record<string, string> = {
   "开了「写入前确认」时不会自动写，点「立即同步」才写。": "With “Confirm before writing” on, nothing is written automatically; it is written only when you click Sync now.",
   "这个空间还没有主线对话。": "This space has no main line yet.",
   "只显示最近 {count} 次更新。": "Showing only the latest {count} changes.",
-  "{topic}：{summary}": "{topic}: {summary}",
 };

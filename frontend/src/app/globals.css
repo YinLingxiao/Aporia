@@ -23,6 +23,7 @@
   --bg-hover: rgb(41 37 28 / 5%);
   --bg-active: rgb(41 37 28 / 8%);
   --bg-user-bubble: #efece5;
+  --bg-bubble: #efece5;
 
   --border: #e3e0d8;
   --border-subtle: #ebe8e1;
@@ -30,7 +31,7 @@
 
   --text: #23211c;
   --text-secondary: #57544c;
-  --text-tertiary: #6f6b62;
+  --text-tertiary: #656158;
 
   --ink-solid: #1c1b18;
   --ink-solid-hover: #33312c;
@@ -49,8 +50,8 @@
   --green-soft: rgb(45 122 79 / 10%);
   --red: #b5412f;
   --red-soft: rgb(181 65 47 / 9%);
-  --amber: #9a6410;
-  --amber-soft: rgb(154 100 16 / 10%);
+  --amber: #80520b;
+  --amber-soft: rgb(128 82 11 / 10%);
   --grey: #85817a;
 
   /* 颜色只表达语义：蓝=强调/进行中/链接，绿=完成/掌握，红=误区/逾期/危险，琥珀=待复习/提醒；
@@ -95,6 +96,7 @@
   --radius: 8px;
   --radius-lg: 12px;
   --radius-xl: 16px;
+  --bubble-radius: 18px;
 
   --t-press: 100ms;
   --t-hover: 160ms;
@@ -144,12 +146,13 @@
   --dark-bg-hover: rgb(255 250 240 / 5%);
   --dark-bg-active: rgb(255 250 240 / 8%);
   --dark-bg-user-bubble: #2a2824;
+  --dark-bg-bubble: #34312c;
   --dark-border: rgb(255 250 240 / 8%);
   --dark-border-subtle: rgb(255 250 240 / 5%);
   --dark-border-strong: rgb(255 250 240 / 12%);
   --dark-text: #ecebe6;
   --dark-text-secondary: #a3a097;
-  --dark-text-tertiary: #86837b;
+  --dark-text-tertiary: #96938a;
   --dark-ink-solid: #ecebe6;
   --dark-ink-solid-hover: #d9d7d0;
   --dark-on-ink: #1a1917;
@@ -187,6 +190,7 @@
     --bg-hover: var(--dark-bg-hover);
     --bg-active: var(--dark-bg-active);
     --bg-user-bubble: var(--dark-bg-user-bubble);
+    --bg-bubble: var(--dark-bg-bubble);
     --border: var(--dark-border);
     --border-subtle: var(--dark-border-subtle);
     --border-strong: var(--dark-border-strong);
@@ -229,6 +233,7 @@
   --bg-hover: var(--dark-bg-hover);
   --bg-active: var(--dark-bg-active);
   --bg-user-bubble: var(--dark-bg-user-bubble);
+  --bg-bubble: var(--dark-bg-bubble);
   --border: var(--dark-border);
   --border-subtle: var(--dark-border-subtle);
   --border-strong: var(--dark-border-strong);
@@ -419,6 +424,119 @@ button:disabled {
   cursor: not-allowed;
 }
 
+/* 下拉框：全站同一种收起外观。组件里只定尺寸和底色（用 background-color，别用 background 简写，会冲掉箭头） */
+select:not([multiple], [size]) {
+  overflow: hidden;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2385817a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 8px center;
+  background-repeat: no-repeat;
+  background-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  appearance: none;
+}
+
+select:disabled {
+  cursor: not-allowed;
+}
+
+/* 展开的列表也跟着主题走。快问窗口很矮，页内画的列表会被裁掉，用 data-native-menu 保留系统菜单 */
+@supports (appearance: base-select) {
+  select:not([multiple], [size], [data-native-menu]),
+  select:not([data-native-menu])::picker(select) {
+    appearance: base-select;
+  }
+
+  select:not([multiple], [size], [data-native-menu]) {
+    align-items: center;
+    line-height: 1.4;
+  }
+
+  select::picker-icon {
+    display: none;
+  }
+
+  select::picker(select) {
+    max-height: min(320px, 60vh);
+    margin-block: 4px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-popover);
+    color: var(--text);
+  }
+
+  select:not([data-native-menu]) option {
+    min-height: 30px;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    font-size: var(--text-sm);
+  }
+
+  select:not([data-native-menu]) option:is(:hover, :focus-visible) {
+    outline: none;
+    background: var(--bg-hover);
+  }
+
+  select:not([data-native-menu]) option:checked {
+    font-weight: 500;
+  }
+
+  select:not([data-native-menu]) option:disabled {
+    opacity: 0.5;
+  }
+
+  select:not([data-native-menu]) option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    color: var(--accent-text);
+  }
+
+  select:not([data-native-menu]) optgroup {
+    padding-top: 4px;
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+    font-weight: 500;
+  }
+
+  select:not([data-native-menu]) optgroup option {
+    color: var(--text);
+    font-weight: 400;
+  }
+}
+
+/* 勾选框：全站同一种方框。开关（role=switch）另有自己的样子 */
+input[type="checkbox"]:not([role="switch"]) {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--grey);
+  border-radius: 4px;
+  background: var(--bg-elevated) center / 12px no-repeat;
+  cursor: pointer;
+  transition: background-color var(--t-hover) var(--ease-out), border-color var(--t-hover) var(--ease-out);
+  appearance: none;
+}
+
+input[type="checkbox"]:not([role="switch"]):is(:checked, :indeterminate) {
+  border-color: var(--accent-solid);
+  background-color: var(--accent-solid);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+
+input[type="checkbox"]:not([role="switch"]):indeterminate {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='%23fff' stroke-width='3.5' stroke-linecap='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
+}
+
+input[type="checkbox"]:not([role="switch"]):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 ul,
 ol {
   list-style: none;
@@ -459,6 +577,11 @@ input:focus-visible,
 textarea:focus,
 textarea:focus-visible {
   outline: none;
+}
+
+input[type="checkbox"]:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
 }
 
 ::selection {
@@ -509,6 +632,39 @@ nextjs-portal {
 [data-stagger] > *:nth-child(4) { animation-delay: 125ms; }
 [data-stagger] > *:nth-child(5) { animation-delay: 160ms; }
 [data-stagger] > *:nth-child(6) { animation-delay: 195ms; }
+
+/* 退场：配合 useLeaving，只淡出一小段；关闭本身已经生效，不挡操作 */
+[data-leaving] {
+  opacity: 0;
+  pointer-events: none;
+  animation: none !important;
+  transition: opacity var(--t-hover) var(--ease-out), transform var(--t-hover) var(--ease-out) !important;
+}
+
+[data-leaving="right"] {
+  transform: translateX(16px);
+}
+
+[data-leaving] > [role="dialog"] {
+  animation: none;
+  transform: scale(0.985);
+  transition: transform var(--t-hover) var(--ease-out);
+}
+
+/* 原生弹窗：close() 同步生效，顶层只为淡出多留一会儿 */
+dialog,
+dialog::backdrop {
+  transition:
+    opacity var(--t-hover) var(--ease-out),
+    display var(--t-hover) allow-discrete,
+    overlay var(--t-hover) allow-discrete;
+}
+
+dialog:not([open]),
+dialog:not([open])::backdrop {
+  opacity: 0;
+  pointer-events: none;
+}
 
 @keyframes kg-spin {
   to {

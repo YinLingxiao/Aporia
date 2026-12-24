@@ -20,7 +20,7 @@ DEFINITION = {
     "function": {
         "name": TOOL_NAME,
         "description": (
-            "按关键词检索当前对话可见的资料库，可多次更换关键词补充检索；范围由当前对话决定。"
+            "按关键词检索当前对话可见的资料库和用户在对话里引用过的文件，可多次更换关键词补充检索；范围由当前对话决定。"
             "结果只是资料片段，不是全文。需要原文时调用 read_document，file_id 填结果中的 document_id，"
             "再用 start/limit 按页读取。"
         ),
@@ -77,6 +77,11 @@ def run(arguments: dict[str, object], ctx: MaterialSearchContext) -> str:
         sources = library.search_scoped(
             ctx.student_id, query, limit, getattr(ctx, "subject_id", None),
         )
+        # Files the learner attached count as visible even when they live in another space.
+        if file_ids := getattr(ctx, "referenced_file_ids", None):
+            referenced = library.search(ctx.student_id, query, max(1, limit * 2 // 5), document_ids=file_ids)
+            chosen = {source.id for source in referenced}
+            sources = [*referenced, *(source for source in sources if source.id not in chosen)][:limit]
     except sqlite3.Error as exc:
         raise ToolError("资料检索暂时不可用，请稍后重试。") from exc
     sources = _merge_turn_sources(sources, getattr(ctx, "sources", None))

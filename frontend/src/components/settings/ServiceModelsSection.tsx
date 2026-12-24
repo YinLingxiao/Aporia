@@ -38,8 +38,8 @@ const BBOX_OPTIONS: ReadonlyArray<{ value: BboxFormat; label: string }> = [
 type EditorKey = ServiceRole | "options";
 
 const ROLES: Array<{ key: ServiceRole; title: string; desc: string; icon: typeof BrainCircuit }> = [
-  { key: "logic", title: "主力逻辑模型", desc: "判错、列 KCL/KVL、综合计算", icon: BrainCircuit },
-  { key: "vision", title: "多模态视觉模型", desc: "转写、区域定位与电路网表草稿", icon: Eye },
+  { key: "logic", title: "主力逻辑模型", desc: "判断对错、分步推导和计算", icon: BrainCircuit },
+  { key: "vision", title: "多模态视觉模型", desc: "读懂图片里的题目、公式和图形", icon: Eye },
   { key: "memory", title: "后台与记忆", desc: "话题自动命名、会话历史压缩、档案信息生成", icon: Database },
 ];
 

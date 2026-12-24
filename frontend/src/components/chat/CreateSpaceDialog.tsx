@@ -18,11 +18,13 @@ const FILE_ICONS: Record<MaterialKind, typeof FileText> = {
 
 interface CreateSpaceDialogProps {
   onClose: () => void;
+  /** 已经关掉，正在淡出 */
+  leaving?: boolean;
   onCreate: (input: SpaceInput & { name: string }, files: File[]) => Promise<boolean>;
 }
 
 /** 新建学习空间。改已有空间走 SpaceSettingsDialog。 */
-export function CreateSpaceDialog({ onClose, onCreate }: CreateSpaceDialogProps) {
+export function CreateSpaceDialog({ onClose, onCreate, leaving = false }: CreateSpaceDialogProps) {
   const { t, tx } = useI18n();
   const [name, setName] = useState("");
   const [goal, setGoal] = useState("");
@@ -79,7 +81,7 @@ export function CreateSpaceDialog({ onClose, onCreate }: CreateSpaceDialogProps)
   };
 
   return (
-    <div className={styles.backdrop} onMouseDown={onClose}>
+    <div className={styles.backdrop} onMouseDown={onClose} data-leaving={leaving || undefined} inert={leaving}>
       <div
         className={styles.dialog}
         role="dialog"

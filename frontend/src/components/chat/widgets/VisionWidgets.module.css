@@ -28,7 +28,7 @@
   place-items: center;
   padding: 12px;
   color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   text-align: center;
   pointer-events: none;
 }
@@ -54,7 +54,7 @@ button.askBtn {
 .hint {
   margin: 6px 0 0;
   color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .muted {
@@ -99,7 +99,7 @@ button.askBtn {
 .cellInput,
 .cellSelect {
   width: 100%;
-  min-width: 56px;
+  min-width: 68px;
   height: 28px;
   padding: 0 6px;
   border: 1px solid var(--border-strong);
@@ -150,7 +150,7 @@ button.askBtn {
   gap: 4px;
   margin: 0;
   padding: 0;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   list-style: none;
 }
 
@@ -184,7 +184,7 @@ button.askBtn {
   border-radius: var(--radius);
   background: var(--red-soft);
   color: var(--red);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .confirmedNote {
@@ -196,7 +196,7 @@ button.askBtn {
   border-radius: var(--radius);
   background: var(--green-soft);
   color: var(--green);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .footActions {

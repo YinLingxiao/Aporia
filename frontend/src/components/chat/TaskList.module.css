@@ -1,0 +1,109 @@
+.tasks {
+  margin: 0 0 14px;
+}
+
+.intro {
+  margin: 0;
+  line-height: 1.7;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  text-align: left;
+  cursor: pointer;
+}
+
+.toggle:hover {
+  color: var(--text);
+}
+
+.toggle:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.chevron {
+  flex-shrink: 0;
+  transition: transform var(--t-hover) var(--ease-out);
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+.list {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.step[data-status="in_progress"] {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.step[data-status="skipped"] {
+  color: var(--text-tertiary);
+}
+
+.icon {
+  box-sizing: border-box;
+  display: grid;
+  flex: 0 0 15px;
+  height: 15px;
+  margin-top: 2.5px;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.pending {
+  border: 1.5px dashed var(--text-tertiary);
+}
+
+.active {
+  border: 1.5px solid var(--accent);
+}
+
+.spin {
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  border-top-color: var(--accent);
+  animation: spin 900ms linear infinite;
+}
+
+.done {
+  background: var(--text-tertiary);
+  color: var(--bg);
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin { animation: none; }
+  .chevron { transition: none; }
+}
+
+:global([data-motion="reduced"]) .spin {
+  animation: none;
+}

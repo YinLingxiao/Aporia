@@ -22,7 +22,7 @@
 
 .notes {
   margin-block: 12px;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
 }
 
@@ -75,7 +75,7 @@
 }
 
 .error {
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--red);
 }
 

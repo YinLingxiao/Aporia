@@ -403,6 +403,7 @@ def reset_store(store: ChatStore, student_id: str) -> None:
             # 空间的 Memory.md 和它在 USER 里的汇总摘要一起清掉
             space_notes.drop(db, student_id, subject_id)
             space_sync.forget(db, student_id, subject_id, timestamp)
+            store.release_subject_skills(db, student_id, subject_id)
         if subject_ids:
             placeholders = ",".join("?" * len(subject_ids))
             db.execute(

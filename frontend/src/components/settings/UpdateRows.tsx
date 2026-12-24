@@ -132,7 +132,7 @@ export function UpdateRows() {
             <label htmlFor="knowgap-update-url" className={styles.settingRowTitle}>{tx("更新地址")}</label>
             <p id="knowgap-update-url-help" className={styles.settingRowDesc}>
               {state.sourceFromEnv ? tx("已由 KNOWGAP_UPDATE_URL 指定，环境变量优先；修改后需重新启动应用。")
-                : tx("默认 GitHub Releases。留空恢复默认；自定义地址需是存放 latest.yml 和安装包的 HTTPS 目录。仅本机测试允许 http://127.0.0.1。")}
+                : tx("默认从 GitHub 下载，留空恢复默认。自己搭的更新源要以 https 开头，目录里放好 latest.yml 和安装包。")}
             </p>
             <div className={updateStyles.sourceInput}>
               <input id="knowgap-update-url" type="text" inputMode="url" spellCheck={false} autoComplete="off" maxLength={2048}

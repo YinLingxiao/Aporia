@@ -7,6 +7,7 @@ import asyncio
 import base64
 import io
 import re
+import threading
 
 import httpx
 
@@ -26,24 +27,47 @@ OCR_PROMPT = (
 )
 
 
+COVER_EDGE = 480  # 资料卡片上的首页缩略图，两倍屏也够清楚
+
+# pdfium 不是线程安全的：同一时刻只能有一个线程在用，否则可能直接崩掉整个进程
+_pdfium_lock = threading.Lock()
+
+
+def first_page_jpeg(data: bytes, edge: int = COVER_EDGE) -> bytes:
+    """第一页的小图，给资料卡片当封面。"""
+    import pypdfium2 as pdfium
+
+    with _pdfium_lock:
+        document = pdfium.PdfDocument(data)
+        try:
+            page = document[0]
+            image = page.render(scale=min(2.0, edge / max(*page.get_size(), 1))).to_pil().convert("RGB")
+        finally:
+            document.close()
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=80, optimize=True)
+    return buffer.getvalue()
+
+
 def render_pages(data: bytes, limit: int = MAX_OCR_PAGES) -> tuple[list[bytes], int]:
     """(前 limit 页的 PNG, 总页数)。"""
     import pypdfium2 as pdfium
 
-    document = pdfium.PdfDocument(data)
-    try:
-        total = len(document)
-        images = []
-        for index in range(min(total, limit)):
-            page = document[index]
-            width, height = page.get_size()
-            scale = min(2.2, RENDER_EDGE / max(width, height, 1))
-            buffer = io.BytesIO()
-            page.render(scale=scale).to_pil().convert("RGB").save(buffer, format="PNG", optimize=True)
-            images.append(buffer.getvalue())
-        return images, total
-    finally:
-        document.close()
+    with _pdfium_lock:
+        document = pdfium.PdfDocument(data)
+        try:
+            total = len(document)
+            images = []
+            for index in range(min(total, limit)):
+                page = document[index]
+                width, height = page.get_size()
+                scale = min(2.2, RENDER_EDGE / max(width, height, 1))
+                buffer = io.BytesIO()
+                page.render(scale=scale).to_pil().convert("RGB").save(buffer, format="PNG", optimize=True)
+                images.append(buffer.getvalue())
+            return images, total
+        finally:
+            document.close()
 
 
 def _clean(content) -> str:

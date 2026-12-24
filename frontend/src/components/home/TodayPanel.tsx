@@ -1,27 +1,21 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, BookOpen, ChevronRight, RotateCcw } from "lucide-react";
+import { ArrowRight, ChevronRight } from "lucide-react";
 import { agendaApi } from "@/lib/agenda/api";
 import {
   AGENDA_CHANGED_EVENT,
   type AgendaFeed, type AgendaTask,
 } from "@/lib/agenda/types";
-import type { ConversationSummary, LearnerMemory, Subject } from "@/lib/chat/types";
+import type { ConversationSummary } from "@/lib/chat/types";
 import { useI18n } from "@/components/LanguageProvider";
+import { cx } from "@/lib/cx";
 import styles from "./TodayPanel.module.css";
 
 interface TodayPanelProps {
   conversations: ConversationSummary[];
-  recentTopics: ConversationSummary[];
-  recentSpaces: Subject[];
-  reviewTarget: LearnerMemory | null;
-  showReview: boolean;
-  onReview: () => void;
   onPlanReview: () => void;
   onOpenConversation: (id: string) => void;
-  onOpenSpace: (id: string) => void;
-  onOpenSpaces: () => void;
 }
 
 function localDay() {
@@ -85,7 +79,8 @@ export function TodayPanel(props: TodayPanelProps) {
       || (a.scheduledStartAt ?? "").localeCompare(b.scheduledStartAt ?? "") || a.sortOrder - b.sortOrder),
   [feed, today]);
 
-  const continuing = useMemo(() => {
+  /** 最近一段没学完的对话或支线，只放一条；更多的在侧栏里 */
+  const resume = useMemo(() => {
     const items = new Map<string, { id: string; title: string; context: string; updatedAt: string }>();
     for (const conversation of props.conversations) {
       if (conversation.title === "初识引导 · 定制你的学习画像") continue;
@@ -100,7 +95,7 @@ export function TodayPanel(props: TodayPanelProps) {
         id: thread.threadId, title: thread.title, context: thread.subjectName, updatedAt: thread.updatedAt,
       });
     }
-    return [...items.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 2);
+    return [...items.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   }, [props.conversations, feed, failed, tx]);
 
   const complete = async (task: AgendaTask) => {
@@ -129,16 +124,13 @@ export function TodayPanel(props: TodayPanelProps) {
       <header className={styles.header}>
         <h2 id="today-title">{tx("今天")}</h2>
         <span className={styles.date}>{today.slice(5).replace("-", " / ")}</span>
-        <span className={styles.flow}>{tx("记住薄弱点，留给今天巩固")}</span>
+        {!loading && !failed && tasks.length > 0 && <span className={styles.count}>{tasks.length}</span>}
+        <button type="button" className={cx(styles.link, styles.agendaLink)} onClick={openAgenda}>{tx("打开日程")} <ChevronRight size={13} aria-hidden /></button>
       </header>
 
       {!failed && (
         <>
-          <section className={styles.section} aria-labelledby="today-tasks-title" aria-busy={loading}>
-            <div className={styles.sectionHead}>
-              <h3 id="today-tasks-title">{tx("今日待办")} {!loading && tasks.length > 0 && <span className={styles.count}>{tasks.length}</span>}</h3>
-              <button type="button" className={styles.link} onClick={openAgenda}>{tx("查看全部")} <ChevronRight size={13} aria-hidden /></button>
-            </div>
+          <div aria-busy={loading}>
             {loading ? <div className={styles.loading} role="status">{tx("正在整理今天的安排…")}</div> : tasks.length > 0 ? (
               <ul className={styles.tasks}>
                 {tasks.slice(0, 5).map((task) => (
@@ -162,54 +154,29 @@ export function TodayPanel(props: TodayPanelProps) {
                   </li>
                 ))}
               </ul>
-            ) : props.reviewTarget ? <p className={styles.hint}>{tx("今天没有待办，先巩固一个易错点。")}</p> : null}
+            ) : null}
             {completionError && <p role="alert" className={styles.error}>{tx(completionError)}</p>}
-          </section>
+          </div>
 
-          {props.reviewTarget && props.showReview && (
-            <section className={styles.review} aria-label={tx("待巩固的易错点")}>
-              <RotateCcw size={15} aria-hidden />
-              <div className={styles.reviewBody}>
-                <span className={styles.reviewLabel}>{tx("待巩固的易错点")}</span>
-                <p title={props.reviewTarget.summary}><strong>{tx("{topic}：", { topic: props.reviewTarget.topic })}</strong>{props.reviewTarget.summary}</p>
-              </div>
-              <button type="button" className={styles.reviewAction} onClick={props.onReview}>{tx("1 分钟靶向自测")} <ArrowRight size={13} aria-hidden /></button>
-            </section>
-          )}
-
-          {!loading && tasks.length === 0 && !props.reviewTarget && (
+          {!loading && tasks.length === 0 && (
             <div className={styles.empty}>
-              <p>{tx("今天还没有待办或待巩固的易错点，把薄弱点安排进这周吧。")}</p>
+              <p>{tx("今天还没有待办。")}</p>
               <button type="button" className={styles.plan} onClick={props.onPlanReview}>{tx("让 AI 帮我排这周的复习")} <ArrowRight size={14} aria-hidden /></button>
             </div>
           )}
         </>
       )}
 
-      <section className={styles.section} aria-labelledby="today-continue-title">
-        <div className={styles.sectionHead}><h3 id="today-continue-title">{tx("继续学习")}</h3></div>
-        {continuing.length > 0 ? (
-          <ul className={styles.continuing}>
-            {continuing.map((item) => (
-              <li key={item.id}>
-                <button type="button" className={styles.continueButton} onClick={() => props.onOpenConversation(item.id)}>
-                  <BookOpen size={15} aria-hidden />
-                  <span className={styles.continueTitle}>{item.title}</span>
-                  <span className={styles.context}>{item.context}</span>
-                  <ChevronRight size={14} aria-hidden />
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : <button type="button" className={styles.link} onClick={props.onOpenSpaces}>{tx("从学习空间开始")} <ChevronRight size={13} aria-hidden /></button>}
-      </section>
+      {failed && <p className={styles.hint}>{tx("今天的安排没读出来，稍后会自动重试。")}</p>}
 
-      <footer className={styles.resume} aria-label={tx("继续上次")}>
-        <span>{tx("继续上次")}</span>
-        {props.recentTopics[0] && <button type="button" onClick={() => props.onOpenConversation(props.recentTopics[0].id)} title={props.recentTopics[0].title}>{tx("最近话题")} <ChevronRight size={12} aria-hidden /></button>}
-        {props.recentSpaces[0] && <button type="button" onClick={() => props.onOpenSpace(props.recentSpaces[0].id)} title={props.recentSpaces[0].name}>{props.recentSpaces[0].name} <ChevronRight size={12} aria-hidden /></button>}
-        <button type="button" onClick={props.onOpenSpaces}>{tx("全部学习空间")} <ChevronRight size={12} aria-hidden /></button>
-      </footer>
+      {resume && (
+        <button type="button" className={styles.continueButton} onClick={() => props.onOpenConversation(resume.id)}>
+          <span className={styles.resumeLabel}>{tx("接着上次")}</span>
+          <span className={styles.continueTitle}>{resume.title}</span>
+          <span className={styles.context}>{resume.context}</span>
+          <ChevronRight size={14} aria-hidden />
+        </button>
+      )}
     </section>
   );
 }

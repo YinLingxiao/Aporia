@@ -23,7 +23,6 @@
   border-radius: 999px;
   background: var(--bg-subtle);
   color: var(--text-tertiary);
-  font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -48,9 +47,9 @@
   background: var(--bg-elevated);
   box-shadow: var(--shadow-card);
   transition:
-    border-color 160ms var(--ease-out),
-    background-color 160ms var(--ease-out),
-    box-shadow 200ms var(--ease-out);
+    border-color var(--t-hover) var(--ease-out),
+    background-color var(--t-hover) var(--ease-out),
+    box-shadow var(--t-ui) var(--ease-out);
 }
 
 .proposals li:hover {
@@ -73,7 +72,7 @@
 .body p {
   margin-top: 3px;
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: var(--leading-read);
 }
 
@@ -81,7 +80,6 @@
   display: block;
   margin-top: 4px;
   color: var(--text-tertiary);
-  font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
@@ -109,12 +107,12 @@
 }
 
 .start {
-  background: var(--ink-solid);
-  color: var(--on-ink);
+  background: var(--accent-solid);
+  color: var(--on-accent);
 }
 
 .start:hover:not(:disabled) {
-  background: var(--ink-solid-hover);
+  background: var(--accent-solid-hover);
 }
 
 .open {

@@ -72,6 +72,17 @@ def test_suggest_reply_skips_model_when_awaiting_answer(tmp_path, monkeypatch, r
     assert body["message_id"]
 
 
+def test_suggest_reply_follows_english_conversation(tmp_path, monkeypatch):
+    app, calls = _setup_app(tmp_path, monkeypatch, "What is the relation between front and rear when the queue is full?")
+    with TestClient(app) as client:
+        conversation = client.post("/api/conversations", json={}).json()
+        send(client, conversation["id"], "How do I tell a circular queue is full", "req-english")
+        body = client.get(f"/api/conversations/{conversation['id']}/suggest-reply").json()
+    assert calls == []
+    assert body["suggestion"].isascii()
+    assert "hint" in body["suggestion"]
+
+
 def test_suggest_reply_skips_model_for_micro_quiz_widget(tmp_path, monkeypatch):
     quiz = {
         "type": "micro_quiz",
@@ -129,3 +140,17 @@ def test_suggest_reply_calls_model_for_willingness_and_statement(tmp_path, monke
         prompt_text = calls[0]["messages"][0]["content"]
         assert "不得给出 assistant 所提问题的答案、结论或推导" in prompt_text
         assert body["suggestion"] == "好，我们先按你的节奏继续看下一步。"
+
+
+@pytest.mark.parametrize("path", ["/api/assistant", "/api/onboarding/start"])
+def test_suggest_reply_stays_quiet_in_assistant_and_first_interview(tmp_path, monkeypatch, path):
+    """助理和首次访谈问的是学习者自己的情况：不替他们猜，也不给答题用的提示。"""
+    app, calls = _setup_app(tmp_path, monkeypatch, "你这周想先学哪一科？")
+    with TestClient(app) as client:
+        opened = client.get(path) if path.endswith("assistant") else client.post(path, json={})
+        conversation_id = opened.json().get("conversation_id") or opened.json()["id"]
+        if path.endswith("assistant"):
+            send(client, conversation_id, "你好", "req-quiet")
+        body = client.get(f"/api/conversations/{conversation_id}/suggest-reply").json()
+    assert calls == []
+    assert body == {"suggestion": "", "message_id": None}

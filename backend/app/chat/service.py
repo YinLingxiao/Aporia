@@ -24,6 +24,8 @@ from app.agent_tools import (
 )
 from app.agent_tools.guard import ToolError
 from app.agent_tools import skill_manage
+from app.agent_tools import study as study_tools
+from app.agent_tools import task_list
 from app.agent_tools.cheatsheet_tool import TOOL_NAME as CHEATSHEET_TOOL
 from app.agent_tools.run_code import TOOL_NAME as RUN_CODE_TOOL
 from app.agents.llm import ChatCompletionsChat, ChatModel, ProviderError
@@ -38,7 +40,7 @@ from app.chat.agent import (
 from app.chat.store import (
     ChatStore, INTERRUPTED, PROPOSAL_TASK_PREFIX, is_system_event, is_system_event_row, learner_rows,
 )
-from app.chat.attachments import attachment_query, prepare_attachment_history
+from app.chat.attachments import attachment_query, earlier_attachments, prepare_attachment_history
 from app.chat.plan import PlanStore, brief
 from app.chat.citations import normalize_citations
 from app.chat.checkpoints import MAX_TOOL_ROUNDS, resume_state
@@ -49,7 +51,7 @@ from app.chat.schemas import DispatchThread, ProposeThreads, ReportProgress
 from app.chat.playgrounds import PlaygroundStore, seal_cards
 from app.chat.quizzes import QuizStore, guard_gaps
 from app.chat.skills import WIDGET_RETRY_NOTICE, mode_widgets, refuses_widget
-from app.chat.skills import builtin_skills, system_skills, user_skills
+from app.chat.skills import builtin_skills, skill_review, system_skills, user_skills
 from app.chat.skills.problem_drill_skill import DRILL_TOOLS, SEARCH_TOOL, drill_plan, guard_reply, wants_problems
 from app.agent_tools.web_search import TOOL_NAME as WEB_SEARCH_TOOL
 from app.agent_tools.problem_search import WEB_FETCH_TOOL_NAME
@@ -92,9 +94,21 @@ REVIEW_MIN_TURNS = 3
 REVIEW_MAX_TURNS = 10
 REVIEW_IDLE_SECONDS = 300
 REVIEW_STARTUP_DELAY = 60
+# A review that failed is tried again after these waits; after that, new turns or the next start bring it back.
+REVIEW_RETRY_SECONDS = (600, 1800, 7200)
 THREAD_CONCURRENCY = 2
 LEARNING_TOOL_PROMPTS = get_prompt_manager().load_prompts("chat", "learning_tools")
-BASE_MODE_TOOLS = frozenset({"load_skill", "session_search", "memory", "dispatch_thread", "propose_threads", "report_progress"})
+BASE_MODE_TOOLS = frozenset({"load_skill", "session_search", "memory", "dispatch_thread", "propose_threads", "report_progress",
+                              skill_manage.TOOL_NAME, task_list.TOOL_NAME})
+ASSISTANT_TOOLS = frozenset({
+    study_tools.OVERVIEW_TOOL,
+    study_tools.SUGGEST_TOOL,
+    "agenda_list",
+    "agenda_add",
+    "agenda_update",
+    "session_search",
+    "memory",
+})
 
 
 MAX_REASONING_CHARS = 20_000
@@ -202,6 +216,8 @@ class ToolContext:
         self.stay_silent = None
         self.exercise = None
         self.web_search_calls = 0
+        self.allow_learning_overview = False
+        self.allow_suggest_study = False
 
 
 class ChatService:
@@ -227,6 +243,11 @@ class ChatService:
         self.tasks: set[asyncio.Task] = set()
         # One pending quiet-period timer per main conversation; replaced on every re-schedule.
         self.wake_handles: dict[str, asyncio.TimerHandle] = {}
+        # Conversation id -> turns in the memory review that is running; they stay counted until it succeeds.
+        self.reviewing: dict[str, int] = {}
+        # Failed reviews in a row, by (kind, conversation id), and skill reviews waiting to be tried again.
+        self.review_failures: dict[tuple[str, str], int] = {}
+        self.skill_review_handles: dict[str, asyncio.TimerHandle] = {}
         # Pending idle memory reviews: conversation id -> (student id, conversation family root, timer).
         self.review_handles: dict[str, tuple[str, str, asyncio.TimerHandle]] = {}
         self.closing = False
@@ -243,6 +264,9 @@ class ChatService:
         for _, _, handle in self.review_handles.values():
             handle.cancel()
         self.review_handles.clear()
+        for handle in self.skill_review_handles.values():
+            handle.cancel()
+        self.skill_review_handles.clear()
         tasks = [*self.tasks, *self.reviews]
         for task in tasks:
             task.cancel()
@@ -283,6 +307,8 @@ class ChatService:
         for student_id, conversation_id in self.store.conversations_awaiting_review(REVIEW_MIN_TURNS):
             family = self._thread_parent_id(student_id, conversation_id) or conversation_id
             self._schedule_review(student_id, conversation_id, family, REVIEW_STARTUP_DELAY)
+        for student_id, conversation_id in self.store.skill_reviews_due():
+            self._schedule_skill_review(student_id, conversation_id, REVIEW_STARTUP_DELAY)
 
     def is_generating(self, conversation_id: str) -> bool:
         return conversation_id in self.active
@@ -546,6 +572,7 @@ class ChatService:
         """时机一：支线被标记已解决。重复 resolve 由 source_message_id 的唯一约束挡住。"""
         # 与协调者唤醒无关：合并回来的支线由主线整理进本空间的 Memory.md。
         self._schedule_thread_consolidation(student_id, conversation_id, title, summary, takeaways, message_id)
+        self._start_skill_review(student_id, conversation_id)
         self.daily.conversation_event(student_id, conversation_id, f"thread:{message_id}")
         try:
             if not self._agent_flag("coordinator_wakeup"):
@@ -571,7 +598,7 @@ class ChatService:
         return locks.setdefault(subject_id, asyncio.Lock())
 
     async def _write_space_memory(self, student_id: str, subject_id: str, conversation_id: str,
-                                  arguments: dict) -> dict:
+                                  arguments: dict, *, message_id: str | None = None, on_write=None) -> dict:
         ops = arguments.get("ops")
         if not isinstance(ops, list) or len(ops) > space_notes.MAX_OPS:
             raise ToolError(f"ops 必须是列表，最多 {space_notes.MAX_OPS} 条。")
@@ -579,10 +606,14 @@ class ChatService:
             subject = self.store.subject(subject_id, student_id)
             if subject is None or subject.main_conversation_id != conversation_id:
                 raise ToolError("只有学习空间主线可以写入本空间的 Memory.md。")
+            events = []
             results = self.store.apply_space_memory_ops(
                 student_id, subject_id, ops, source="main", source_id=conversation_id, strict=True,
+                message_id=message_id, events=events,
             )
             entries = self.store.space_memory_entries(student_id, subject_id)
+        if events and on_write is not None:
+            on_write(events)
         return {
             "results": [{"ok": result.startswith(space_notes.OK_PREFIX), "message": result} for result in results],
             "count": len(entries), "size": space_notes.size(entries), "limit": space_notes.LIMIT,
@@ -708,10 +739,11 @@ class ChatService:
                 logger.info("Memory.md op skipped (%s): %s", where, result)
 
     def _apply_space_memory_counts(self, student_id, subject_id, ops, *, source, source_id,
-                                   merged_message_id=None) -> dict[str, int]:
+                                   merged_message_id=None, message_id=None, events=None) -> dict[str, int]:
         ops = [op for op in ops[:space_notes.MAX_OPS] if isinstance(op, dict)]
         results = self.store.apply_space_memory_ops(
             student_id, subject_id, ops, source=source, source_id=source_id, merged_message_id=merged_message_id,
+            message_id=message_id, events=events,
         )
         self._log_space_memory_results(results, source_id)
         actions = {"add": "added", "patch": "modified", "remove": "deleted"}
@@ -771,7 +803,7 @@ class ChatService:
         )
 
     async def _review_space_memory(self, student_id: str, model, subject, turns: list[dict],
-                                   conversation_id: str, message_id: str | None, generation=None) -> None:
+                                   conversation_id: str, message_id: str | None, generation=None) -> bool:
         try:
             async with self._space_memory_lock(subject.id):
                 await self._review_space_memory_locked(
@@ -779,6 +811,8 @@ class ChatService:
                 )
         except Exception:
             logger.exception("Space Memory.md review failed for %s", conversation_id)
+            return False
+        return True
 
     async def _review_space_memory_locked(self, student_id: str, model, subject, turns: list[dict],
                                          conversation_id: str, message_id: str | None, generation=None, *,
@@ -832,6 +866,8 @@ class ChatService:
             )
         counts = self._apply_space_memory_counts(
             student_id, subject.id, local_ops, source="main", source_id=conversation_id,
+            # 用户点「立即整理」时，结果直接显示在设置页，不挂到最后一条回复下面
+            message_id=None if local_only else message_id, events=events,
         )
         if events and generation is not None:
             generation.queue.put_nowait(("memory_write", {"items": events}))
@@ -1160,7 +1196,9 @@ class ChatService:
                         raise ToolError("当前对话不支持这个工具。")
                     arguments = parse_arguments(raw_args)
                     if name == skill_manage.TOOL_NAME:
-                        ctx.skill_tool_calls = ctx.skill_prior_tool_calls + skill_manage.count_calls(state["tool_log"])
+                        # Only results from earlier steps: a load requested in the same step as the edit
+                        # was not read before the edit was written.
+                        ctx.skill_records = state["tool_log"][:len(state["tool_log"]) - index]
                     state["in_flight"] = True
                     self._save_checkpoint(generation, state)
                     if name == PROPOSE_REVIEW_TOOL:
@@ -1296,6 +1334,10 @@ class ChatService:
 
         def on_plan(steps):
             ctx.on_plan(plans.set_research_progress(cid, ctx.student_id, mid, steps))
+            ctx.on_tasks({"intro": research.progress_intro(question), "steps": [
+                {"title": step["title"], "status": "completed" if step["status"] == "done" else step["status"]}
+                for step in steps
+            ]})
 
         prepared = state.get("research_ready")
         if prepared is None:
@@ -1368,7 +1410,7 @@ class ChatService:
             # 必须在 try 内、打开模型之前确定：模型不可用或读历史失败时，finally 也要能回滚唤醒回合
             event_turn = is_system_event(self.store.message_meta(generation.user_message_id))
             role_name = self.store.conversation_role(generation.conversation_id)
-            if not event_turn and generation.mode == "research":
+            if not event_turn and generation.mode == "research" and role_name != "assistant":
                 research_main = role_name == "main"
                 if not research_main:
                     research_deadline = asyncio.get_running_loop().time() + research.TURN_TIMEOUT
@@ -1419,10 +1461,8 @@ class ChatService:
                 row for row in learner_rows(history) if row["role"] == "user"
                 and not json.loads(row["meta_json"]).get("source_conversation_id")
             ]
-            skill_user_ids = {row["id"] for row in skill_user_rows}
-            skill_prior_tool_calls = sum(
-                skill_manage.count_calls(json.loads(row["meta_json"]).get("tool_calls", []))
-                for row in history if row["role"] == "assistant" and row["reply_to"] in skill_user_ids
+            earlier_files = [] if event_turn else earlier_attachments(
+                [*self.store.parent_user_messages(generation.conversation_id), *history], self.library, student_id,
             )
             history, attached_files = prepare_attachment_history(history, self.library, student_id)
             own_words = next(row["content"] for row in history if row["id"] == generation.user_message_id)
@@ -1438,12 +1478,16 @@ class ChatService:
                         raise
             user_text = next(row['content'] for row in history if row['id'] == generation.user_message_id)
             role = self.store.role_context(generation.conversation_id)
+            is_assistant = role["role"] == "assistant"
             user_meta = self.store.message_meta(generation.user_message_id)
-            exercise = None if event_turn else active_exercise(history)
+            exercise = None if event_turn or is_assistant else active_exercise(history)
             memories = [] if event_turn else self.store.relevant_memories(
                 student_id, user_text, None, subject_id,
             )
-            if event_turn:
+            # 主线要知道整个空间的学情，不只是和这句话沾边的那几条
+            space_gaps = (self.store.space_gaps(student_id, subject_id)
+                          if role["role"] == "main" and subject_id and not event_turn else None)
+            if event_turn or is_assistant:
                 sources = []
             elif self.library and attached_files:
                 sources = self.library.search(student_id, attachment_query(user_text)[:600], 8,
@@ -1461,31 +1505,43 @@ class ChatService:
             plan_at_start = plans.read(generation.conversation_id, student_id)
             learning_plan, plan_user_events = (
                 plans.context(generation.conversation_id, student_id, consume=not event_turn)
-                if not generation.checkpoint else (None, []))
+                if not generation.checkpoint and not is_assistant else (None, []))
             quiz_attempts = (
                 QuizStore(self.store).attempt_context(
                     generation.conversation_id, student_id,
                     message_ids={row["id"] for row in history if row["role"] == "assistant"},
                 )
-                if not event_turn and not generation.checkpoint else []
+                if not event_turn and not generation.checkpoint and not is_assistant else []
             )
             code_runs = (
                 PlaygroundStore(self.store).run_context(
                     generation.conversation_id, student_id,
                     message_ids={row["id"] for row in history if row["role"] == "assistant"},
                 )
-                if not event_turn and not generation.checkpoint else []
+                if not event_turn and not generation.checkpoint and not is_assistant else []
             )
             onboarding_interview = (
-                False if event_turn else self.store.is_active_onboarding_conversation(student_id, generation.conversation_id)
+                False if event_turn or is_assistant else self.store.is_active_onboarding_conversation(student_id, generation.conversation_id)
             )
-            mode = None if event_turn else generation.mode
+            mode = None if event_turn or is_assistant else generation.mode
             mode_skill = builtin_skills.get_mode(mode) if mode is not None else None
-            skill_catalog = [] if event_turn else user_skills.catalog(self.store.list_custom_skills(student_id), role["role"])
+            own_skills = [] if event_turn or is_assistant else self.store.list_custom_skills(student_id)
+            skill_catalog = user_skills.catalog(own_skills, role["role"], subject_id)
+            skill_supplements = user_skills.supplements(own_skills, role["role"], subject_id)
+            for item in skill_supplements.get(mode_skill.name, []) if mode_skill is not None else []:
+                self.store.record_custom_skill_use(student_id, item["id"], assistant_id)
             # 普通对话和主线每轮带上最近的其他对话（标题和时间），「上个对话」这类说法才有据可查
             recent_conversations = [] if event_turn or onboarding_interview or role["role"] == "thread" else (
                 self.store.recent_conversations(student_id, generation.conversation_id)
             )
+            learned_methods = []
+            if is_assistant and not event_turn:
+                spaces = {item.id: item.name for item in self.store.subjects(student_id)}
+                general = {"main": "各学习空间的主对话", "thread": "各学习空间的支线", "chat": "“对话”页里的普通对话（不包括助理）"}
+                learned_methods = [{**item, "where": (
+                    f"学习空间「{spaces[item['subject_id']]}」的主对话和支线" if item["subject_id"]
+                    else general[item["role"]])} for item in self.store.skill_changes(student_id, 5)
+                    if not item["subject_id"] or item["subject_id"] in spaces]
             review_items = []
             if (subject_id and role["role"] == "main" and not event_turn
                     and (mode_skill is None or PROPOSE_REVIEW_TOOL in mode_skill.tools)):
@@ -1498,13 +1554,15 @@ class ChatService:
                     history, memories, exercise, sources, subject, role, snapshot, thinking_depth,
                     compressed_summary=summary, compressed_up_to_seq=up_to_seq,
                     learning_plan=learning_plan, plan_user_events=plan_user_events,
-                    attached_files=attached_files, system_turn=event_turn, image_question=image_question,
+                    attached_files=attached_files, earlier_files=earlier_files, system_turn=event_turn, image_question=image_question,
                     mode=mode, user_skill_catalog=skill_catalog,
                     quiz_attempts=quiz_attempts,
                     code_runs=code_runs,
                     onboarding_interview=onboarding_interview,
                     recent_conversations=recent_conversations,
                     review_items=review_items,
+                    learned_methods=learned_methods, skill_supplements=skill_supplements,
+                    space_gaps=space_gaps,
                 )
 
             ctx = ToolContext(
@@ -1523,6 +1581,13 @@ class ChatService:
             ctx.user_message_id = generation.user_message_id
             ctx.plan_version = plans.read(generation.conversation_id, student_id)["version"]
             ctx.on_plan = lambda plan: queue.put_nowait(("plan", plan))
+            ctx.task_list = self.store.message_meta(assistant_id).get("task_list")
+
+            def on_tasks(tasks: dict) -> None:
+                ctx.task_list = tasks
+                self.store.merge_meta(assistant_id, {"task_list": tasks})
+                queue.put_nowait(("tasks", tasks))
+            ctx.on_tasks = on_tasks
             ctx.on_memory_write = lambda items: queue.put_nowait(("memory_write", {"items": items}))
             ctx.compact_memory = lambda messages: self._compact_memory(
                 messages, model, generation.conversation_id, assistant_id,
@@ -1532,6 +1597,9 @@ class ChatService:
             ctx.cheatsheet_service = self
             ctx.library = self.library
             ctx.sources = sources  # search_materials 追加的片段续编号，引用过滤时一并保存
+            # 早先引用的文件只补当前范围搜不到的（在其他空间里的）；范围内的照常按相关度排，不占别的资料的位置
+            ctx.referenced_file_ids = [item["id"] for item in attached_files] + [
+                item["id"] for item in earlier_files if item["subject_id"] not in (None, subject_id)]
             ctx.files = self.files
             ctx.generated = []
 
@@ -1546,29 +1614,37 @@ class ChatService:
                 if subject_id and not event_turn:
                     ctx.space_memory = lambda arguments: self._write_space_memory(
                         student_id, subject_id, generation.conversation_id, arguments,
+                        message_id=assistant_id, on_write=ctx.on_memory_write,
                     )
             if role["role"] == "thread":
                 ctx.report_progress = lambda arguments: self._progress(student_id, generation, ctx, arguments)
+            if is_assistant and not event_turn:
+                ctx.allow_learning_overview = True
+                ctx.allow_suggest_study = True
             if event_turn:
                 ctx.stay_silent = lambda arguments: self._stay_silent(generation)
                 # 唤醒回合只保留建议、计划、检索与沉默：不能派发支线，防止「完成 → 派发 → 完成」循环
                 allowed = {"propose_threads", "update_plan", "session_search", "stay_silent"}
                 definitions = [tool for tool in DEFINITIONS if tool["function"]["name"] in allowed]
+            elif is_assistant:
+                definitions = [tool for tool in DEFINITIONS if tool["function"]["name"] in ASSISTANT_TOOLS]
             else:
                 ctx.user_skill_ids = {skill["id"] for skill in skill_catalog}
                 ctx.skill_role = role["role"]
-                ctx.skill_prior_tool_calls = skill_prior_tool_calls
-                ctx.skill_feedback = [{"id": row["id"], "content": row["content"]}
-                                      for row in skill_user_rows[-skill_manage.RECENT_USER_MESSAGES:]]
-                ctx.check_skill_feedback = lambda messages: self._complete_json(
-                    self._background_model(model), messages, generation.conversation_id, assistant_id, "skill_feedback",
-                )
+                ctx.skills_used = set()
+                ctx.skill_edits = {}
+                ctx.skill_supplements = skill_supplements
+                ctx.skill_user_words = [user_skills.own_words(row["content"])
+                                        for row in skill_user_rows[-skill_manage.RECENT_USER_MESSAGES:]]
                 main_tools = {"dispatch_thread", "propose_threads", "session_search", "memory", "update_plan",
                               "agenda_list", "agenda_add", "agenda_update", "search_materials",
                               "create_document", "edit_document", "read_document", "load_skill",
-                              RUN_CODE_TOOL, CHEATSHEET_TOOL, SPACE_MEMORY_TOOL, skill_manage.TOOL_NAME}
+                              RUN_CODE_TOOL, CHEATSHEET_TOOL, SPACE_MEMORY_TOOL, skill_manage.TOOL_NAME,
+                              task_list.TOOL_NAME}
                 if mode_skill is not None:
                     available = BASE_MODE_TOOLS.union(mode_skill.tools)
+                    if attached_files or earlier_files:
+                        available |= {"read_document"}
                     if role["role"] == "main":
                         # 主线始终是协调者：模式只在主线原有工具里收窄，联网检索和搜题仍派给支线。
                         available = (available | {SPACE_MEMORY_TOOL}) & main_tools
@@ -1612,6 +1688,8 @@ class ChatService:
                 definitions = [tool for tool in definitions if tool["function"]["name"] != "search_materials"]
             if review_items:
                 definitions.append(PROPOSE_REVIEW_DEFINITION)
+            if not is_assistant:
+                definitions = [tool for tool in definitions if tool["function"]["name"] not in study_tools.NAMES]
             ctx.available_tool_names = {tool["function"]["name"] for tool in definitions}
 
             def with_tool_prompts(built: list[dict]) -> list[dict]:
@@ -1770,7 +1848,7 @@ class ChatService:
                     raise ProviderError(502, "工具调用已达到本轮上限，请缩小任务范围后重试。")
             last_reply = "".join(round_text)
             allow_widget_retry = (
-                role["role"] != "main"
+                role["role"] not in ("main", "assistant")
                 and not event_turn
                 and research_deadline is None
                 and (generation.mode is None or bool(mode_widgets(generation.mode)))
@@ -1843,6 +1921,7 @@ class ChatService:
                 "context_memory_ids": [m.id for m, _ in memories], "sources": cited, "truncated": finish == "length",
                 "tool_calls": tool_log, "tool_messages": tool_messages, **_reasoning_meta(thoughts),
                 "last_checkpoint": {"version": 1, "phase": "done"},
+                **({"task_list": task_list.finished(ctx.task_list)} if ctx.task_list else {}),
                 **route_adjustment,
             }, review_items=review_items if state.get("review_requested") else None,
                 route_scope=(student_id, subject_id) if subject_id and role_name == "main" else None)
@@ -1879,13 +1958,19 @@ class ChatService:
                 count = 0 if already_counted else self.store.bump_note_turns(
                     student_id, False, generation.conversation_id,
                 )
+                count -= self.reviewing.get(generation.conversation_id, 0)
                 self.store.merge_meta(generation.user_message_id, {"note_counted": True})
                 family = self._thread_parent_id(student_id, generation.conversation_id) or generation.conversation_id
                 # Moving on to another conversation ends the previous one: review it now instead of waiting.
                 for other, (owner, root, _) in list(self.review_handles.items()):
                     if owner == student_id and root != family:
                         self._start_review(student_id, other)
-                if count >= REVIEW_MAX_TURNS:
+                failures = self.review_failures.get(("memory", generation.conversation_id), 0)
+                if failures and count >= REVIEW_MIN_TURNS:
+                    # The last review failed: wait instead of paying for another attempt after every reply.
+                    self._schedule_review(student_id, generation.conversation_id, family,
+                                          REVIEW_RETRY_SECONDS[min(failures, len(REVIEW_RETRY_SECONDS)) - 1])
+                elif count >= REVIEW_MAX_TURNS:
                     online_review = self._start_review(
                         student_id, generation.conversation_id, model, generation=generation,
                     )
@@ -1893,8 +1978,8 @@ class ChatService:
                     self._schedule_review(student_id, generation.conversation_id, family, REVIEW_IDLE_SECONDS)
             await asyncio.sleep(0)
             try:
-                if event_turn:
-                    # 事件文本不是学习内容：不写学情、不记笔记、不触发压缩
+                if event_turn or is_assistant:
+                    # 事件文本和助理对话都不做回合误区/掌握分析（通用空闲笔记复盘在上方保留）
                     queue.put_nowait(("analysis", {"skipped": True}))
                 elif role["role"] == "main" and any(item["name"] == "dispatch_thread" and item["ok"] for item in tool_log):
                     queue.put_nowait(("analysis", {"skipped": True}))
@@ -2024,11 +2109,15 @@ class ChatService:
         self._start_review(student_id, conversation_id)
 
     def _start_review(self, student_id: str, conversation_id: str, model=None, *, generation=None):
-        """Review the turns counted since this conversation's last review, then reset its counter."""
+        """Review the turns counted since this conversation's last review; they are taken off once it succeeds."""
         pending = self.review_handles.pop(conversation_id, None)
         if pending is not None:
             pending[2].cancel()
         if self.closing:
+            return
+        if conversation_id in self.reviewing:
+            family = self._thread_parent_id(student_id, conversation_id) or conversation_id
+            self._schedule_review(student_id, conversation_id, family, REVIEW_IDLE_SECONDS)
             return
         try:
             count = self.store.note_turns(student_id, conversation_id)
@@ -2038,7 +2127,6 @@ class ChatService:
             if count < 1 or not counted:
                 return
             reviewer = self._background_model(model)
-            self.store.bump_note_turns(student_id, True, conversation_id)
             # Long messages are included in full.
             start_seq = counted[-min(count, len(counted))]["seq"]
             turns = dialogue([row for row in history if row["seq"] >= start_seq
@@ -2047,19 +2135,171 @@ class ChatService:
         except Exception:
             logger.exception("Could not start the memory review")
             return
-        task = asyncio.create_task(self._review(
-            student_id, reviewer, turns, conversation_id, message_id, generation=generation,
-        ))
-        self.reviews.add(task)
-        task.add_done_callback(self.reviews.discard)
+        self.reviewing[conversation_id] = count
+
+        task = self._spawn_background(self._review(
+            student_id, reviewer, turns, conversation_id, message_id, generation=generation))
+        settled = self._spawn_background(self._settle_review(student_id, conversation_id, count, task))
+        self._start_skill_review(student_id, conversation_id, model, after=settled)
         return task
 
-    async def _review(self, student_id: str, model: ChatModel, turns: list[dict],
-                      conversation_id: str, message_id: str | None, *, generation=None) -> None:
-        if self.store.conversation_student(conversation_id) != student_id:
+    async def _settle_review(self, student_id: str, conversation_id: str, count: int, review: asyncio.Task) -> None:
+        """Take the reviewed turns off the counter, or try again later. A closing app leaves them for the next start."""
+        done = False
+        try:
+            done = await review
+            if isinstance(done, asyncio.Task):  # the space's own notes are written after the reply slot is free
+                done = await done
+        except Exception:
+            logger.exception("Memory review failed")
+        finally:
+            self.reviewing.pop(conversation_id, None)
+        if done:
+            self.store.settle_note_turns(student_id, conversation_id, count)
+            self.review_failures.pop(("memory", conversation_id), None)
+        elif (delay := self._retry_delay("memory", conversation_id)) is not None:
+            family = self._thread_parent_id(student_id, conversation_id) or conversation_id
+            self._schedule_review(student_id, conversation_id, family, delay)
+
+    def _retry_delay(self, kind: str, conversation_id: str) -> float | None:
+        failures = self.review_failures[kind, conversation_id] = self.review_failures.get((kind, conversation_id), 0) + 1
+        return REVIEW_RETRY_SECONDS[failures - 1] if failures <= len(REVIEW_RETRY_SECONDS) else None
+
+    def _schedule_skill_review(self, student_id: str, conversation_id: str, delay: float) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self.closing:
+            return
+        self._cancel_skill_review_timer(conversation_id)
+        self.skill_review_handles[conversation_id] = loop.call_later(
+            delay, self._start_skill_review, student_id, conversation_id)
+
+    def _cancel_skill_review_timer(self, conversation_id: str) -> None:
+        if (handle := self.skill_review_handles.pop(conversation_id, None)) is not None:
+            handle.cancel()
+
+    def _start_skill_review(self, student_id: str, conversation_id: str, model=None, *, after=None) -> None:
+        """Runs once the memory review is done, in every kind of conversation, and never holds up a reply."""
+        self._cancel_skill_review_timer(conversation_id)
+        running = self.__dict__.setdefault("_skill_reviews", set())
+        if self.closing or conversation_id in running:
+            return
+        try:
+            asyncio.get_running_loop()
+            if (self.store.conversation_student(conversation_id) != student_id
+                    or self.store.role_context(conversation_id)["role"] not in user_skills.ROLES
+                    or self.store.onboarding_status(student_id)["conversation_id"] == conversation_id):
+                self.store.end_skill_review(conversation_id)
+                return
+            self.store.begin_skill_review(student_id, conversation_id)
+            reviewer = self._background_model(model)
+        except RuntimeError:
+            return
+        except Exception:
+            logger.exception("Could not start the skill review")
+            return
+        running.add(conversation_id)
+        task = self._spawn_background(self._run_skill_review(student_id, reviewer, conversation_id, after))
+        task.add_done_callback(lambda _task: running.discard(conversation_id))
+
+    async def _run_skill_review(self, student_id: str, model: ChatModel, conversation_id: str, after) -> None:
+        if after is not None:
+            await asyncio.gather(after, return_exceptions=True)
+        try:
+            await self._review_skills(student_id, model, conversation_id)
+        except Exception:
+            logger.exception("Skill review failed")
+            if (delay := self._retry_delay("skill", conversation_id)) is not None:
+                self._schedule_skill_review(student_id, conversation_id, delay)
+            return
+        self.review_failures.pop(("skill", conversation_id), None)
+        self.store.end_skill_review(conversation_id)
+
+    async def _review_skills(self, student_id: str, model: ChatModel, conversation_id: str) -> None:
+        rows = []
+        for row in self.store.history(conversation_id):
+            if is_system_event_row(row):
+                continue
+            meta = json.loads(row["meta_json"])
+            rows.append({"id": row["id"], "role": row["role"], "kind": row["kind"], "status": row["status"],
+                         "content": row["content"], "meta": meta,
+                         "learner": row["role"] == "user" and not meta.get("source_conversation_id")})
+        new = [index for index, row in enumerate(rows) if row["learner"] and not row["meta"].get("skill_reviewed")]
+        # The notice goes under the last finished reply that this review has read.
+        reply_id = next((row["id"] for row in reversed(rows) if row["role"] == "assistant" and row["kind"] == "text"
+                         and row["status"] == "complete"), None)
+        if not new or reply_id is None:
             return
         subject = self.store.conversation_subject(conversation_id)
+        place = {"role": self.store.role_context(conversation_id)["role"], "subject_id": subject.id if subject else None}
+        space_notes = []
         if subject is not None:
+            async with self._space_memory_lock(subject.id):  # after the notes of the same turns are in
+                space_notes = self.store.space_memory_entries(student_id, subject.id)
+        owned = self.store.list_custom_skills(student_id)
+        usable = {item["id"] for item in user_skills.catalog(owned, **place)}
+        extras = user_skills.supplements(owned, **place)
+        changes = self.store.skill_changes(student_id, skill_review.HISTORY_LIMIT)
+        logged = {item["skill_id"] for item in changes}
+        # Methods the learner wrote and then switched off are not to be learned back either.
+        changes += [{**item, "action": "create", "summary": item["description"], "quote": "", "wanted": False}
+                    for item in owned if not item["enabled"] and item["id"] not in logged]
+        messages, targets = skill_review.build(
+            rows, new[0], [skill for skill in owned if skill["id"] in usable], extras,
+            scope=f"学习空间「{subject.name}」" if subject else "普通对话",
+            notes=self.store.agent_notes(student_id)["user"], space_notes=space_notes,
+            changes=[item for item in changes if user_skills.applies(item, **place)],
+        )
+        words = [user_skills.own_words(rows[index]["content"]) for index in new]
+        quotes = [item["quote"] for item in self.store.skill_changes(
+            student_id, skill_review.HISTORY_LIMIT, conversation_id=conversation_id)]
+        raw = await self._complete_json(model, messages, conversation_id, reply_id, "skill_review")
+        for last in (False, True):
+            try:
+                change = skill_review.parse(raw, targets, words, quotes)
+                if change is not None:
+                    self._learn(student_id, change, extras, message_id=reply_id, **place)
+                break
+            except skill_review.Unfounded as exc:
+                logger.info("Nothing learned: %s", exc)
+                break
+            except ValueError as exc:
+                logger.info("Skill change refused: %s", exc)
+                if last:
+                    break
+                # A slip such as a miscopied passage gets one chance to be put right.
+                raw = await self._complete_json(
+                    model, [*messages, *skill_review.correction(raw, exc)], conversation_id, reply_id, "skill_review")
+        self.store.mark_skill_reviewed([rows[index]["id"] for index in new])
+
+    def _learn(self, student_id: str, change: dict, extras: dict[str, list[dict]], *, message_id: str, role: str,
+               subject_id: str | None) -> None:
+        fields = {key: value for key, value in change.items() if key not in ("action", "skill_id")}
+        fields.update(message_id=message_id, late=True)
+        place = {"role": role, "subject_id": subject_id}
+        if change["action"] == "create":
+            self.store.create_custom_skill(student_id, source="ai", **place, **fields)
+        elif change["action"] == "extend":
+            seen = [item["content"] for item in extras.get(change["skill_id"], [])]
+            self.store.extend_builtin_skill(student_id, change["skill_id"], fields.pop("content"), **place, **fields,
+                                            seen_content=seen)
+        else:
+            if change["action"] == "disable":
+                fields["enabled"] = False
+            _, changed = self.store.update_custom_skill_with_status(student_id, change["skill_id"], **fields)
+            if not changed:
+                raise ValueError("改完和原来一样。")
+
+    async def _review(self, student_id: str, model: ChatModel, turns: list[dict],
+                      conversation_id: str, message_id: str | None, *, generation=None) -> bool | asyncio.Task:
+        """False when the turns still have to be reviewed; a task when that is not known yet."""
+        if self.store.conversation_student(conversation_id) != student_id:
+            return True
+        subject = self.store.conversation_subject(conversation_id)
+        if subject is not None:
+            task = None
             logger.info("Skipping general memory review: conversation %s belongs to Subject %s",
                         conversation_id, subject.id)
             if subject.main_conversation_id == conversation_id:
@@ -2074,13 +2314,13 @@ class ChatService:
                     await self.write_curated(self.store.sync_space_memory, student_id, subject.id, model=model)
             except Exception:
                 logger.exception("Could not sync Subject %s memories into USER notes", subject.id)
-            return
+            return True if task is None else task
         try:
             raw = await self._complete_json(model, review_messages(self.store.agent_notes(student_id), turns),
                                             conversation_id, message_id, "review")
         except Exception:
             logger.exception("Background memory review failed")
-            return
+            return False
         ops = raw.get("ops") if isinstance(raw, dict) else None
         approve = self._agent_flag("memory_write_approval")
         events = []
@@ -2095,6 +2335,7 @@ class ChatService:
             )
         if events and generation is not None:
             generation.queue.put_nowait(("memory_write", {"items": events}))
+        return True
 
     async def _analyze(
         self, student_id, generation, history, user_text, reply, memories, exercise, model, subject_id=None,
@@ -2110,9 +2351,12 @@ class ChatService:
             return
         given = [m.id for m, _ in memories]
         role_name = self.store.role_context(generation.conversation_id)["role"]
+        if role_name == "assistant":
+            generation.queue.put_nowait(("analysis", {"skipped": True}))
+            return
         is_thread = role_name == "thread"
         # 普通对话照常记学习记忆、画像和计划进度，但没有「考考我」「看看薄弱点」这类下一步
-        tutoring = role_name != "chat"
+        tutoring = role_name in ("main", "thread")
         learning_plan = brief(PlanStore(self.store).read(generation.conversation_id, student_id))
         knowledge_points = analysis_knowledge_context(self.store, student_id, subject_id) if subject_id else None
         try:
@@ -2177,7 +2421,6 @@ class ChatService:
         from app.chat.next_actions import choose
         actions = choose(
             reply=reply, started=plan_at_start, after=plan,
-            repeated=self._repeated_misconception(student_id, generation.conversation_id, result["observations"]),
         )
         if not tutoring:
             actions = [action for action in actions if action in ("schedule", "save_note")]
@@ -2226,23 +2469,6 @@ class ChatService:
             "goal": subject.goal,
             "opener": opener_for(subject.name),
         }
-
-    def _repeated_misconception(self, student_id: str, conversation_id: str, observations: list[dict]) -> bool:
-        topics = [item["topic"] for item in observations if item.get("kind") == "misconception" and item.get("signal") == "supports"]
-        if not topics:
-            return False
-        with self.store.connection() as db:
-            rows = db.execute(
-                "SELECT m.topic AS topic, COUNT(*) AS n FROM learner_memory_evidence e "
-                "JOIN learner_memories m ON m.id = e.memory_id "
-                "WHERE m.student_id = ? AND m.kind = 'misconception' AND e.conversation_id = ? AND e.signal = 'supports' "
-                "GROUP BY m.id",
-                (student_id, conversation_id),
-            ).fetchall()
-        counts: dict[str, int] = {}
-        for row in rows:
-            counts[row["topic"]] = counts.get(row["topic"], 0) + row["n"]
-        return any(counts.get(topic, 0) >= 2 for topic in topics)
 
     async def _record_profile(self, student_id: str, ops: list[dict], message_id: str, *, generation=None) -> dict | None:
         if not ops:

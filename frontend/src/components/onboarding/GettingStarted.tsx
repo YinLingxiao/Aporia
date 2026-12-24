@@ -37,7 +37,7 @@ export function GettingStarted(props: GettingStartedProps) {
   const [sheet, setSheet] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [celebrating, setCelebrating] = useState(false);
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
 
   const readLocal = () => {
     setHidden(localStorage.getItem(checklistDismissKey(userId)) === "1" || localStorage.getItem(checklistDoneKey(userId)) === "1");
@@ -74,7 +74,8 @@ export function GettingStarted(props: GettingStartedProps) {
     scheduled: flags.scheduled,
     sheet,
   };
-  const allDone = ITEMS.every(([key]) => done[key]);
+  const next = ITEMS.find(([key]) => !done[key]);
+  const allDone = !next;
 
   useEffect(() => {
     if (allDone && !hidden) setCelebrating(true);
@@ -113,7 +114,13 @@ export function GettingStarted(props: GettingStartedProps) {
         <button type="button" className={styles.toggle} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
           <ChevronDown size={14} className={cx(!open && styles.shut)} aria-hidden />
           {tx("上手清单")}
+          <span className={styles.progress}>{ITEMS.filter(([key]) => done[key]).length}/{ITEMS.length}</span>
         </button>
+        {!open && next && (
+          <button type="button" className={styles.next} onClick={actions[next[2]]}>
+            {tx("下一步：{step}", { step: tx(next[1]) })}
+          </button>
+        )}
         <button
           type="button"
           className={styles.close}
@@ -123,7 +130,7 @@ export function GettingStarted(props: GettingStartedProps) {
             setHidden(true);
           }}
         >
-          <X size={14} />
+          <X size={14} aria-hidden />
         </button>
       </header>
       {open && (

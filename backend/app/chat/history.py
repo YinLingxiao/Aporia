@@ -62,7 +62,7 @@ def recent(db: sqlite3.Connection, student_id: str, exclude_id: str | None = Non
                (SELECT MAX(m.created_at) FROM conversation_messages m WHERE m.conversation_id = c.id AND {_VISIBLE}) AS last_at
         FROM conversations c
         LEFT JOIN subjects s ON s.id = c.subject_id AND s.student_id = c.student_id
-        WHERE c.student_id = ? AND c.id != ? AND COALESCE(c.kind, 'chat') != 'thread'
+        WHERE c.student_id = ? AND c.id != ? AND COALESCE(c.kind, 'chat') NOT IN ('thread', 'assistant')
           AND EXISTS (SELECT 1 FROM conversation_messages m
                       WHERE m.conversation_id = c.id AND m.role = 'user' AND {_VISIBLE})
         ORDER BY last_at DESC, c.created_at DESC

@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 from app.agent_tools import run as run_tool
 from app.agent_tools.guard import ToolError
-from app.agents.llm import ProviderError
 from app.chat.skills import system_skills, user_skills
 from app.chat.store import ChatStore
 from app.main import create_app
@@ -19,8 +18,9 @@ from tests.test_acceptance_support import isolated_settings
 from tests.test_chat import FakeChat, send
 
 
-HELP = "这个做法有帮助，问题解决了。"
-CREATE = {"action": "create", "name": "栈的验证流程", "description": "用短序列验证栈操作。", "content": "逐步列出入栈和出栈结果。"}
+HELP = "以后都按这个做法来，帮我记下来。"
+CREATE = {"action": "create", "name": "栈的验证流程", "description": "用短序列验证栈操作。", "content": "逐步列出入栈和出栈结果。",
+          "quote": "以后都按这个做法来"}
 DEMO_KEY = "sk-example-test-value"
 
 
@@ -28,16 +28,19 @@ def call(name, arguments, **native):
     return {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False), **native}
 
 
-def practice(count):
-    return [call("load_skill", {"skill": "read_pdf"}) for _ in range(count)]
+def patch(skill_id, old_text, new_text, quote="按我说的改"):
+    return call("skill_manage", {"action": "patch", "skill_id": skill_id, "old_text": old_text, "new_text": new_text,
+                                 "quote": quote})
+
+
+def opened(skill_id):
+    return [call("load_skill", {"skill": skill_id})]
 
 
 class SkillChat(FakeChat):
-    def __init__(self, batches=(), feedback=HELP):
+    def __init__(self, batches=()):
         super().__init__()
         self.batches = iter(batches)
-        self.feedback = feedback
-        self.feedback_calls = []
 
     async def stream(self, messages, tools=None):
         self.calls.append((list(messages), {tool["function"]["name"]: tool["function"] for tool in tools or []}))
@@ -48,17 +51,6 @@ class SkillChat(FakeChat):
         else:
             yield "text", "我们按步骤来。"
             yield "finish", "stop"
-
-    async def complete_json(self, messages):
-        if "判断用户原话" not in messages[0]["content"]:
-            return await super().complete_json(messages)
-        evidence = json.loads(messages[-1]["content"])
-        self.feedback_calls.append(evidence)
-        if isinstance(self.feedback, Exception):
-            raise self.feedback
-        if isinstance(self.feedback, dict):
-            return self.feedback
-        return {"satisfied": bool(self.feedback), "message_id": next(reversed(evidence)), "quote": self.feedback}
 
 
 @pytest.fixture
@@ -143,7 +135,7 @@ def test_load_rechecks_skill_ownership_role_and_enabled_state(store):
     skill = store.create_custom_skill(DEMO_STUDENT, name="图示", role="chat", content="每一步画一张图。")
     skill_id = skill["id"]
     args = {"skill": skill_id}
-    ctx = SimpleNamespace(store=store, student_id=DEMO_STUDENT, skill_role="chat", user_skill_ids={skill_id})
+    ctx = SimpleNamespace(store=store, student_id=DEMO_STUDENT, skill_role="chat", subject_id=None, user_skill_ids={skill_id})
     assert asyncio.run(run_tool("load_skill", args, ctx)) == skill["content"]
     ctx.skill_role = "thread"
     with pytest.raises(ToolError, match="可用目录"):
@@ -158,31 +150,10 @@ def test_load_rechecks_skill_ownership_role_and_enabled_state(store):
         asyncio.run(run_tool("load_skill", args, ctx))
 
 
-@pytest.mark.parametrize(("count", "text", "feedback", "error"), [
-    (4, HELP, HELP, "至少需要 5 次"),
-    (5, "能再讲一遍吗？", False, "没有明确确认"),
-    (5, "能再讲一遍吗？", HELP, "没有明确确认"),
-    (5, HELP, {"satisfied": True, "message_id": "invented", "quote": HELP}, "没有明确确认"),
-    (5, HELP, ProviderError(503, "分析暂不可用"), "没有明确确认"),
-])
-def test_create_requires_five_successful_calls_and_verifiable_recent_feedback(tmp_path, count, text, feedback, error):
-    invalid = call("unsupported_tool", {})
-    missing = call("load_skill", {"skill": "skill-unknown"})
-    model = SkillChat([[*practice(count), invalid, missing, call("skill_manage", CREATE)]], feedback=feedback)
+def test_saving_on_request_needs_no_prior_work_and_undo_persists(tmp_path):
+    model = SkillChat([[call("skill_manage", CREATE)]])
     with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
-        _, message, _ = reply(client, text)
-        assert not message["skill_writes"]
-        assert not message["tool_calls"][-1]["ok"] and error in message["tool_calls"][-1]["output"]
-        assert all(not item["ok"] for item in message["tool_calls"][-3:-1])
-        assert len(model.feedback_calls) == int(count >= 5)
-        assert client.get("/api/skills").json()["custom_skills"] == []
-
-
-def test_creation_can_use_current_and_prior_calls_and_undo_persists(tmp_path):
-    model = SkillChat([practice(3), None, [*practice(2), call("skill_manage", CREATE)]])
-    with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
-        conversation, _, _ = reply(client, "试一下验证方法。")
-        _, message, _ = reply(client, HELP, conversation_id=conversation, request_id="req-skill-second")
+        conversation, message, _ = reply(client, HELP)
         write, = message["skill_writes"]
         assert (write["action"], write["name"], write["content"], write["revoked"]) == ("create", CREATE["name"], CREATE["content"], False)
         skill, = client.get("/api/skills").json()["custom_skills"]
@@ -202,18 +173,55 @@ def test_creation_can_use_current_and_prior_calls_and_undo_persists(tmp_path):
         assert CREATE["content"] not in replay and CREATE["description"] not in replay
 
 
-def test_create_uses_only_recent_learner_messages_in_the_current_conversation(tmp_path):
-    model = SkillChat([practice(5), None, None, None, None, [call("skill_manage", CREATE)], None,
-                       [call("skill_manage", CREATE)]])
+def test_undo_after_switching_it_off_elsewhere_succeeds_but_never_drops_a_later_edit(tmp_path):
+    with TestClient(create_app(isolated_settings(tmp_path), chat_model=SkillChat([[call("skill_manage", CREATE)]]))) as client:
+        _, message, _ = reply(client, HELP)
+        write, = message["skill_writes"]
+        path = f"/api/skills/{write['skill_id']}"
+        undo = {"message_id": message["id"], "write_id": write["id"]}
+        assert client.patch(path, json={"content": "用户后来自己改过的步骤。"}).status_code == 200
+        refused = client.post(f"{path}/undo", json=undo)
+        assert refused.status_code == 409 and "学习档案" in refused.json()["detail"]
+        assert client.patch(path, json={"enabled": False}).status_code == 200
+        done = client.post(f"{path}/undo", json=undo)
+        assert done.status_code == 200 and not done.json()["enabled"]
+        assert done.json()["content"] == "用户后来自己改过的步骤。"
+        change, = client.app.state.chat_service.store.skill_changes(DEMO_STUDENT, 10)
+        assert change["action"] == "create" and not change["wanted"]
+
+
+@pytest.mark.parametrize("text", [
+    "能再讲一遍吗？", "> 以后都按这个做法来\n\n这句是什么意思？",
+])
+def test_saving_needs_the_learners_own_words(tmp_path, text):
+    model = SkillChat([[call("skill_manage", CREATE)]])
+    with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
+        _, message, _ = reply(client, text)
+        assert not message["skill_writes"] and "逐字摘自用户" in message["tool_calls"][-1]["output"]
+        assert client.get("/api/skills").json()["custom_skills"] == []
+
+
+def test_a_short_request_is_quoted_whole(tmp_path):
+    model = SkillChat()
+    with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
+        skill = create_skill(client)
+        stop = {"action": "disable", "skill_id": skill["id"], "quote": "停用"}
+        model.batches = iter([[call("skill_manage", stop)], None, [call("skill_manage", stop)]])
+        _, message, _ = reply(client, "停用是什么意思？")
+        assert not message["skill_writes"]
+        _, message, _ = reply(client, "停用。", request_id="req-skill-short")
+        assert message["skill_writes"][0]["action"] == "disable"
+
+
+def test_saving_uses_only_recent_messages_of_the_current_conversation(tmp_path):
+    model = SkillChat([None, None, None, None, [call("skill_manage", CREATE)], None, [call("skill_manage", CREATE)]])
     with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
         conversation, _, _ = reply(client, HELP)
         for index in range(4):
             _, latest, _ = reply(client, f"新问题 {index}", conversation_id=conversation, request_id=f"req-skill-{index}")
-        assert "没有明确确认" in latest["tool_calls"][-1]["output"]
-        assert list(model.feedback_calls[0].values()) == [f"新问题 {index}" for index in range(4)]
-        _, other, _ = reply(client, HELP)
-        assert "至少需要 5 次" in other["tool_calls"][-1]["output"]
-        assert len(model.feedback_calls) == 1
+        assert latest["tool_calls"][-1]["ok"] is False
+        _, other, _ = reply(client, "新的对话。")
+        assert other["tool_calls"][-1]["ok"] is False
 
 
 def test_ai_cannot_change_system_skills_or_enable_unavailable_tools(tmp_path):
@@ -221,8 +229,8 @@ def test_ai_cannot_change_system_skills_or_enable_unavailable_tools(tmp_path):
     with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
         skill = create_skill(client, content="处理好输入后使用 dispatch_thread 分派练习。")
         model.batches = iter([[
-            call("skill_manage", {"action": "patch", "skill_id": "read_pdf", "content": "新正文。"}),
-            call("skill_manage", {"action": "disable", "skill_id": "read_pdf"}),
+            call("skill_manage", {"action": "patch", "skill_id": "read_pdf", "description": "新说明。", "quote": "用技能处理"}),
+            call("skill_manage", {"action": "disable", "skill_id": "read_pdf", "quote": "用技能处理"}),
             call("load_skill", {"skill": skill["id"]}),
             call("dispatch_thread", {"title": "练习", "task": "列出每一步的结果。"}),
         ]])
@@ -230,7 +238,7 @@ def test_ai_cannot_change_system_skills_or_enable_unavailable_tools(tmp_path):
         calls = message["tool_calls"]
         assert [item["ok"] for item in calls] == [False, False, True, False]
         assert "不支持" in calls[-1]["output"]
-        assert "系统技能" in calls[0]["output"] or "用户技能 ID" in calls[0]["output"]
+        assert "不能改" in calls[0]["output"] and "没有用户的补充" in calls[1]["output"]
         assert message["skill_writes"] == []
         assert client.patch("/api/skills/read_pdf", json={"enabled": False}).status_code == 404
         assert client.post("/api/skills/read_pdf/versions/anything/restore").status_code == 404
@@ -318,8 +326,8 @@ def test_patch_disable_undo_and_manual_restore_save_versions(tmp_path):
         skill = create_skill(client)
         skill_id = skill["id"]
         path = f"/api/skills/{skill_id}"
-        model.batches = iter([[call("skill_manage", {"action": "patch", "skill_id": skill_id, "content": "逐个检查结果。"})], None,
-                              [call("skill_manage", {"action": "disable", "skill_id": skill_id})]])
+        model.batches = iter([opened(skill_id), [patch(skill_id, skill["content"], "逐个检查结果。", "帮我修正做法")], None,
+                              [call("skill_manage", {"action": "disable", "skill_id": skill_id, "quote": "停用一下"})]])
         conversation, first, _ = reply(client, "帮我修正做法。")
         first_write, = first["skill_writes"]
         assert first_write["action"] == "patch" and first_write["content"] == "逐个检查结果。"
@@ -347,18 +355,20 @@ def test_unchanged_patch_reports_no_change_without_writing(tmp_path):
         skill = create_skill(client, description="用少量样本。")
         path = f"/api/skills/{skill['id']}"
         versions = client.get(f"{path}/versions").json()["versions"]
-        model.batches = iter([[call("skill_manage", {
-            "action": "patch", "skill_id": skill["id"], "content": skill["content"], "description": skill["description"],
+        model.batches = iter([opened(skill["id"]), [call("skill_manage", {
+            "action": "patch", "skill_id": skill["id"], "old_text": skill["content"], "new_text": skill["content"],
+            "description": skill["description"], "quote": "核对这个技能",
         })]])
         _, message, _ = reply(client, "核对这个技能。")
-        tool, = message["tool_calls"]
+        _, tool = message["tool_calls"]
         assert tool["ok"] is True
         assert json.loads(tool["output"]) == {
             "id": skill["id"], "enabled": True, "changed": False, "message": "内容未变化",
         }
         assert message["skill_writes"] == []
         assert client.get(f"{path}/versions").json()["versions"] == versions
-        assert client.get("/api/skills").json()["custom_skills"] == [skill]
+        current, = client.get("/api/skills").json()["custom_skills"]
+        assert {**current, "use_count": 0, "last_used_at": None} == skill
 
 
 @pytest.mark.parametrize("action", ["patch", "disable"])
@@ -368,10 +378,10 @@ def test_undo_conflicts_when_previous_skill_version_is_missing(tmp_path, action)
     with TestClient(create_app(settings, chat_model=model)) as client:
         skill = create_skill(client)
         path = f"/api/skills/{skill['id']}"
-        arguments = {"action": action, "skill_id": skill["id"]}
+        arguments = {"action": action, "skill_id": skill["id"], "quote": "更新这个技能"}
         if action == "patch":
-            arguments["content"] = "逐个验证结果。"
-        model.batches = iter([[call("skill_manage", arguments)]])
+            arguments.update(old_text=skill["content"], new_text="逐个验证结果。")
+        model.batches = iter([opened(skill["id"]), [call("skill_manage", arguments)]])
         conversation, message, _ = reply(client, "更新这个技能。")
         write, = message["skill_writes"]
         current = client.get("/api/skills").json()["custom_skills"]
@@ -380,7 +390,7 @@ def test_undo_conflicts_when_previous_skill_version_is_missing(tmp_path, action)
 
         response = client.post(f"{path}/undo", json={"message_id": message["id"], "write_id": write["id"]})
         assert response.status_code == 409
-        assert "缺少上一版本" in response.json()["detail"]
+        assert "找不到改之前的内容" in response.json()["detail"]
         assert client.get("/api/skills").json()["custom_skills"] == current
         version, = client.get(f"{path}/versions").json()["versions"]
         assert version["id"] == write["id"]
@@ -396,7 +406,7 @@ def test_legacy_unsafe_text_is_not_loaded_or_copied_to_disable_notice(tmp_path):
         with Store(settings.database_path).connection() as db:
             db.execute("UPDATE custom_skills SET content = ? WHERE id = ?", (DEMO_KEY, skill["id"]))
         model.batches = iter([[call("load_skill", {"skill": skill["id"]}),
-                               call("skill_manage", {"action": "disable", "skill_id": skill["id"]})]])
+                               call("skill_manage", {"action": "disable", "skill_id": skill["id"], "quote": "停用这个技能"})]])
         _, message, events = reply(client, "停用这个技能。")
         _, tools = model.calls[0]
         assert skill["id"] not in tools["load_skill"]["description"]

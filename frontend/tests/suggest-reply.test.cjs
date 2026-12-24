@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const ts = require("typescript");
 
-function loadDeriveInstantSuggestion() {
+function loadComposer() {
   const file = path.join(__dirname, "../src/components/chat/Composer.tsx");
   const source = fs.readFileSync(file, "utf8");
   const { outputText } = ts.transpileModule(source, {
@@ -24,8 +24,19 @@ function loadDeriveInstantSuggestion() {
     return stub;
   };
   new Function("exports", "require", "module", outputText)(mod.exports, fakeRequire, mod);
-  return mod.exports.deriveInstantSuggestion;
+  return mod.exports;
 }
+const loadDeriveInstantSuggestion = () => loadComposer().deriveInstantSuggestion;
+
+test("@ 菜单只列通用技能和当前空间的专属技能", () => {
+  const { skillsForSpace } = loadComposer();
+  const items = [
+    { key: "a", kind: "skill", subjectId: null }, { key: "b", kind: "skill", subjectId: "math" },
+    { key: "c", kind: "skill", subjectId: "physics" }, { key: "d", kind: "file" },
+  ];
+  assert.deepEqual(skillsForSpace(items, "math").map((item) => item.key), ["a", "b"]);
+  assert.deepEqual(skillsForSpace(items, null).map((item) => item.key), ["a"]);
+});
 
 function msg(content) {
   return [{ id: "m1", role: "assistant", status: "complete", content }];
@@ -43,6 +54,12 @@ test("AI 可能在等作答时不抢先填建议，交给后端判断", () => {
     `${widget("step_simulator")}\n${widget("micro_quiz")}`,
     widget("code_playground"),
   ]) assert.equal(derive(msg(content)), "", content);
+});
+
+test("建议跟着对话的语言走：英文回复给英文建议", () => {
+  const derive = loadDeriveInstantSuggestion();
+  assert.match(derive(msg("A stack is last in, first out. The top pointer moves on push.")), /^Let's keep going/);
+  assert.match(derive(msg("栈是后进先出。")), /^那就按你说的/);
 });
 
 test("陈述结尾照常给建议：代码里的问号不算提问，「例如」不当成选题", () => {

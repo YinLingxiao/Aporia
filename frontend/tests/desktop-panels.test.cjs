@@ -17,7 +17,7 @@ test('all learning-space inspector modes inherit the same titlebar-safe overlay'
   assert.match(overlay, /inset: var\(--desktop-titlebar-height\) 0 0/);
   assert.doesNotMatch(overlay, /(?:^|\n)\s*(?:top:\s*0|height:\s*100(?:d?vh|%))/);
   const source = read('chat/SubjectPage.tsx');
-  assert.match(source, /<aside className=\{cx\(styles\.panel, narrow && styles\.overlay\)\}>/);
+  assert.match(source, /<aside\s+ref=\{panelRef\}\s+className=\{cx\(styles\.panel, narrow && styles\.overlay, panelExpanded && styles\.panelFull\)\}/);
   for (const mode of ['list', 'thread', 'tasks', 'graph', 'pages', 'info']) {
     assert.match(source, new RegExp(`mode: "${mode}"`));
   }

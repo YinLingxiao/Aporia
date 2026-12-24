@@ -46,8 +46,11 @@ _PROFILE_FIELDS = (
 
 class MemoryWriteItem(TypedDict):
     id: str
-    layer: Literal["USER", "MEMORY"]
+    layer: Literal["USER", "MEMORY", "SPACE"]
     content: str
+    action: NotRequired[Literal["patch", "remove"]]  # 缺省表示新增
+    old_text: NotRequired[str]
+    subject_id: NotRequired[str]  # 只有 SPACE（学习空间的 Memory.md）带
     source_spaces: NotRequired[list[str]]
 
 
@@ -102,6 +105,8 @@ def ensure(db: sqlite3.Connection) -> None:
         )
     """)
     ensure_column(db, "memory_write_log", "compact_version_id", "INTEGER")
+    # 修改前的原文；新增和旧版本留下的记录为空
+    ensure_column(db, "memory_write_log", "old_text", "TEXT")
     history.ensure(db)
     db.execute("CREATE INDEX IF NOT EXISTS idx_memory_write_conversation ON memory_write_log(student_id, conversation_id)")
 
@@ -354,23 +359,28 @@ def apply(
         note_id = f"note-{uuid4().hex}"
         db.execute(
             "INSERT INTO memory_write_log "
-            "(id,student_id,layer,content,conversation_id,message_id,created_at,compact_version_id) VALUES (?,?,?,?,?,?,?,?)",
+            "(id,student_id,layer,content,conversation_id,message_id,created_at,compact_version_id,old_text) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
             (note_id, student_id, target, piece, conversation_id, message_id, timestamp,
-             version_id if before_compaction is not None else None),
+             version_id if before_compaction is not None else None, previous if action == "patch" else None),
         )
         if events is not None:
-            events.append({
+            item: MemoryWriteItem = {
                 "id": note_id,
                 "layer": "USER" if target == "user" else "MEMORY",
                 "content": piece,
-            })
+            }
+            if action == "patch":
+                item.update(action="patch", old_text=previous)
+            events.append(item)
     label = "用户" if target == "user" else "笔记"
     return f"已更新{label}（{len(updated)}/{LIMITS[target]} 字）。写入在下一轮对话里生效。"
 
 
 def revoke_applied_note(db: sqlite3.Connection, student_id: str, note_id: str, timestamp: str) -> bool:
+    """撤销一次写入：新增的删掉，修改的换回原文。内容已变或放不下原文时抛 ValueError，笔记保持不变。"""
     row = db.execute(
-        "SELECT layer, content, compact_version_id FROM memory_write_log WHERE id=? AND student_id=?",
+        "SELECT layer, content, compact_version_id, old_text FROM memory_write_log WHERE id=? AND student_id=?",
         (note_id, student_id),
     ).fetchone()
     if row is None:
@@ -391,11 +401,14 @@ def revoke_applied_note(db: sqlite3.Connection, student_id: str, note_id: str, t
             if target != "memory" or not row["content"].startswith(PREFIX):
                 return False
         entries = raw.split(SEP) if raw else []
-        try:
-            entries.remove(row["content"])
-        except ValueError:
-            return False
+        if row["content"] not in entries:
+            raise ValueError("这条记忆之后又改过或已删除，不能撤销。")
+        index = entries.index(row["content"])
+        # 原文已经被别处加回来时，只去掉这次改出的新条目
+        entries[index:index + 1] = [row["old_text"]] if row["old_text"] and row["old_text"] not in entries else []
         updated = join_entries(entries)
+        if _over_capacity(target, raw, updated):
+            raise ValueError(f"恢复原文后会超过 {LIMITS[target]} 字上限，请先精简记忆。")
     store_content(db, student_id, target, updated, timestamp, "revoke")
     db.execute(
         "DELETE FROM memory_write_log WHERE id=? AND student_id=?",

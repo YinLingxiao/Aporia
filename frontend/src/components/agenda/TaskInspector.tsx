@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bell, Check, Plus, Trash2, X } from "lucide-react";
 import { useI18n } from "@/components/LanguageProvider";
+import { useDismissablePanel } from "@/hooks/useDismissablePanel";
 import type { AgendaTask, TaskPatch, TaskPriority } from "@/lib/agenda/types";
 import { cx } from "@/lib/cx";
 import { formatYmd } from "@/lib/agenda/quickAdd";
@@ -53,6 +54,9 @@ export function TaskInspector(props: TaskInspectorProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [adding, setAdding] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
+
+  // Esc 由下面处理：正在输入时先退出输入框
+  useDismissablePanel(true, panelRef, props.onClose, { escape: false });
 
   useEffect(() => setTitle(task.title), [task.title]);
   useEffect(() => setNotes(task.notes), [task.notes]);

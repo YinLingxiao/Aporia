@@ -160,7 +160,7 @@ test('both library layouts and all three space deletion entry points use the sha
   const app = read('components/chat/ChatApp.tsx');
   assert.match(app, /chat\.deleteSubject\(id, materials\)/);
   assert.match(app, /onDelete=\{\(materials\) => deleteSpace\(pageSubject\.id, materials\)\}/);
-  assert.match(app, /onDelete=\{\(materials\) => deleteSpace\(settingsSubject\.id, materials\)\}/);
+  assert.match(app, /onDelete=\{\(materials\) => deleteSpace\(spaceSettings\.id, materials\)\}/);
   assert.match(app, /<SpacesPage[\s\S]*?onDelete=\{chat\.deleteSubject\}/);
   assert.match(read('hooks/useChat.ts'), /chatApi\.deleteSubject\(id, materials\)/);
 });

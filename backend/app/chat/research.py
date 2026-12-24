@@ -236,6 +236,10 @@ def _missing_questions(prepared: dict) -> list[dict]:
     ]
 
 
+def progress_intro(question: str) -> str:
+    return _language(question, "我先逐个查清下面几个问题，再汇总回答。", "I'll look into each of these questions, then put the answer together.")
+
+
 class ResearchTurn:
     def __init__(self, ctx, question, definitions, attached_files, *, deadline, complete, on_tool, on_plan):
         self.ctx = ctx

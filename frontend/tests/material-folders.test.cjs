@@ -43,6 +43,9 @@ function makeLoader(overrides = {}) {
   return load;
 }
 
+// 卡片封面滚到眼前才加载；这里没有排版，不触发
+globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
+
 function setup() {
   const state = {
     calls: [],

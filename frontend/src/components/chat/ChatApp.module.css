@@ -27,7 +27,7 @@
   opacity: 1;
   transition:
     transform var(--t-sidebar) var(--ease-out),
-    opacity 180ms var(--ease-out);
+    opacity var(--t-hover) var(--ease-out);
   will-change: transform, opacity;
 }
 
@@ -96,8 +96,9 @@
   overflow: hidden;
 }
 
+/* 切换页面时淡入。只动透明度：子元素里有固定定位和自己带位移的 */
 .main > * {
-  animation: view-in 240ms var(--ease-spring) backwards;
+  animation: global(kg-fade-in) var(--t-ui) var(--ease-out) backwards;
 }
 
 /* ---------------------------------------------------------------- 对话页 Linear View Header */
@@ -111,6 +112,51 @@
   padding: 0 12px 0 14px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg);
+}
+
+/* 助理：顶部居中一枚「头像 + 名字」 */
+.assistantTopbar {
+  position: relative;
+  border-bottom-color: transparent;
+}
+
+/* 消息滚到顶部时淡出，而不是被一条直线切断 */
+.assistantTopbar::after {
+  position: absolute;
+  z-index: 1;
+  top: 100%;
+  right: 12px;
+  left: 0;
+  height: 18px;
+  background: linear-gradient(var(--bg), transparent);
+  content: "";
+  pointer-events: none;
+}
+
+.assistantName {
+  position: absolute;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  transform: translateX(-50%);
+}
+
+.assistantAvatar {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-solid);
+  color: var(--on-accent);
 }
 
 .topbarActions {
@@ -360,7 +406,7 @@
 
 /* 与侧栏左上角收起按钮保持同一坐标 */
 .floatingToggle {
-  animation: toggle-pop 200ms var(--ease-spring) backwards;
+  animation: toggle-pop var(--t-hover) var(--ease-spring) backwards;
   position: absolute;
   top: 10px;
   left: 12px;
@@ -420,7 +466,7 @@
   pointer-events: none;
   transition:
     grid-template-rows 380ms var(--ease-out),
-    opacity 160ms var(--ease-out);
+    opacity var(--t-hover) var(--ease-out);
 }
 
 .homeBelowHidden .homeBelowInner {
@@ -453,78 +499,9 @@
 }
 
 /* LobeHub 风格：输入框正下方的细长水平快捷条 */
-.lobeStrip {
+.homeSpace {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: var(--space-3);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  border-radius: var(--radius-lg);
-  background: var(--bg-subtle);
-}
-
-.stripLeft {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
-.stripLabel {
-  margin-right: 6px;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.stripItem {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  font-weight: 500;
-  transition: background-color var(--t-hover) var(--ease-out), color var(--t-hover) var(--ease-out);
-}
-
-.stripItem:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-/* 快捷图标统一为单色中性图标，悬停变强调色。
-   ChatApp.tsx 仍按 STARTERS[].color 写内联背景色，这里用 !important 覆盖成透明；
-   集成时可直接删掉 STARTERS 的 color 字段与 style 属性（见交接说明）。 */
-.stripIconBadge {
-  display: inline-grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  background: transparent !important;
-  color: var(--text-tertiary);
-  transition: color var(--t-hover) var(--ease-out);
-}
-
-.stripIconBadge > svg {
-  width: 14px;
-  height: 14px;
-}
-
-.stripItem:hover .stripIconBadge {
-  color: var(--accent-text);
-}
-
-.stripRight {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
+  margin-top: var(--space-2);
 }
 
 /* 间隔重温微追问提醒条 */
@@ -624,7 +601,6 @@
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
 }
@@ -876,7 +852,7 @@
   background: var(--bg-elevated);
   box-shadow: var(--shadow-elevated);
   transform-origin: bottom center;
-  animation: card-rise 260ms var(--ease-spring);
+  animation: card-rise var(--t-ui) var(--ease-spring);
 }
 
 @keyframes card-rise {
@@ -908,7 +884,7 @@
 .onboardingDoneHead p {
   margin-top: 2px;
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .profileForm {
@@ -992,12 +968,12 @@
 }
 
 .onboardingPrimaryBtn {
-  background: var(--ink-solid);
-  color: var(--on-ink);
+  background: var(--accent-solid);
+  color: var(--on-accent);
 }
 
 .onboardingPrimaryBtn:hover:not(:disabled) {
-  background: var(--ink-solid-hover);
+  background: var(--accent-solid-hover);
 }
 
 .onboardingSecondaryBtn {

@@ -5,17 +5,19 @@ import {
 } from "react";
 import {
   ArrowUp, AtSign, Bold, Check, ChevronDown, ChevronLeft, ChevronRight, Code, CornerDownRight, Dumbbell,
-  FileText, FolderOpen, Italic, Layers, List, ListOrdered, ListTodo, MessageSquareQuote, Mic,
+  FileText, FolderOpen, Italic, Layers, Library, List, ListOrdered, ListTodo, MessageSquareQuote, Mic,
   Paperclip, Plus, ShieldCheck, Sigma, Sparkles, Square, SquareCode, Strikethrough, Target,
   Type, X,
 } from "lucide-react";
 import type { StreamPhase } from "@/hooks/useChat";
 import { useI18n } from "@/components/LanguageProvider";
+import { createMaterialClient } from "@/lib/api/material-client";
 import { modelLibraryApi, type ModelLibraryClient } from "@/lib/api/model-library";
 import { MAX_IMAGE_BYTES, uploadImage } from "@/lib/api/vision-client";
 import { toApiError } from "@/lib/api/errors";
 import {
-  ATTACHMENT_ACCEPT, MAX_FILE_MARKERS, attachmentApi, formatFileMarker, intentsFor, isDocumentFile, parseFileMarkers, pickAttachmentFiles,
+  ATTACHMENT_ACCEPT, MAX_FILE_MARKERS, attachmentApi, findMaterials, formatFileMarker, intentsFor, isDocumentFile, materialToFile,
+  parseFileMarkers, pickAttachmentFiles, type MaterialRef,
 } from "@/lib/chat/attachments";
 import { useDevMode } from "@/lib/devMode";
 import { ModelPicker } from "./ModelPicker";
@@ -25,14 +27,15 @@ import { chatApi } from "@/lib/chat/api";
 import type { ChatMode } from "@/lib/chat/modes";
 import type { ChatMessage } from "@/lib/chat/types";
 import { cx } from "@/lib/cx";
-import type { Problem } from "@/lib/types";
+import type { CourseMaterial, Problem } from "@/lib/types";
+import { MATERIAL_DRAG_TYPE } from "@/components/materials/FolderBreadcrumb";
 import { QUOTE_TO_COMPOSER_EVENT, SEND_TO_COMPOSER_EVENT, type ComposerTextDetail } from "./SelectionToolbar";
 import { OutboxBar } from "./OutboxBar";
 import { ImageThumb } from "./widgets/ImageMarker";
 import { joinDraftImages, splitDraftImages, withLeadingImage } from "./widgets/visionData";
 import {
-  WIDGET_ASK_EVENT, WIDGET_AUTOSEND_EVENT, WIDGET_SEND_EVENT,
-  type WidgetAskDetail, type WidgetAutoSendDetail, type WidgetSendDetail,
+  ATTACH_MATERIAL_EVENT, WIDGET_ASK_EVENT, WIDGET_AUTOSEND_EVENT, WIDGET_SEND_EVENT,
+  type AttachMaterialDetail, type WidgetAskDetail, type WidgetAutoSendDetail, type WidgetSendDetail,
 } from "./widgets/widgetEvents";
 import { FileCard, kindFromName, rememberFile, recalledFile, scaleOf, type FileCardState } from "./FileCard";
 import styles from "./Composer.module.css";
@@ -80,11 +83,21 @@ function hasFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
 }
 
+/** 拖进来的是电脑里的文件，还是资料库里的一行 */
+function dragKind(event: DragEvent): "files" | "material" | null {
+  if (hasFiles(event)) return "files";
+  return Array.from(event.dataTransfer.types).includes(MATERIAL_DRAG_TYPE) ? "material" : null;
+}
+
 interface MentionItem {
   key: string;
-  kind: "skill" | "file";
+  /** material 是资料库里的资料，选中后变成附件卡片；file 是工作区文件，只写进文字 */
+  kind: "material" | "skill" | "file";
   name: string;
   hint: string;
+  /** 技能所属的学习空间；没有表示通用 */
+  subjectId?: string | null;
+  material?: CourseMaterial;
 }
 
 interface InputTrigger {
@@ -93,15 +106,17 @@ interface InputTrigger {
   query: string;
 }
 
-/** 光标前紧邻的 `@xxx` 片段 */
-function detectTrigger(text: string, caret: number): InputTrigger | null {
+/** 光标前紧邻的 `@xxx` 片段；@ 前面是字母数字时当成邮箱，中文后面可以直接 @ */
+export function detectTrigger(text: string, caret: number): InputTrigger | null {
   const before = text.slice(0, caret);
-  const at = /(?:^|\s)@([^\s@]*)$/.exec(before);
+  const at = /(?:^|[^A-Za-z0-9._%+@-])@([^\s@]*)$/.exec(before);
   if (at) return { start: caret - at[1].length - 1, query: at[1].toLowerCase() };
   return null;
 }
 
 const MENTION_TTL_MS = 30_000;
+/** 中文没有空格，@ 后面可能已经是正文：没有匹配又超过这个长度就收起菜单 */
+const MENTION_EMPTY_MAX = 8;
 
 /** 三格等宽信号条，表示思考强度档位 */
 function ThinkingGauge({ segments }: { segments: number }) {
@@ -139,6 +154,10 @@ interface ComposerProps {
   messages?: ChatMessage[];
   /** 普通（平行）对话是通用助手：不给「考考我」式的本地灰字追问 */
   generalChat?: boolean;
+  /** 当前对话所在的学习空间：`@` 菜单不列其他空间的技能 */
+  subjectId?: string | null;
+  /** 助理只处理文字：不显示「+」菜单，也不接收粘贴或拖入的文件 */
+  textOnly?: boolean;
   /** 首页（还没有对话）上传文件前调用，返回承接文件的对话 ID */
   ensureConversation?: () => Promise<string | null>;
   /** 首页的文件全部被移除、没有可发送的附件时调用 */
@@ -169,18 +188,29 @@ export function deriveInstantSuggestion(messages?: ChatMessage[]): string {
     .replace(/`[^`\n]*`/g, "")
     .replace(/[#>*_`~]/g, "")
     .trim();
+  // 建议跟着对话的语言走，而不是界面语言：用英文聊的就给英文
+  const say = (zh: string, en: string) => (/[\u4e00-\u9fff]/.test(stripped || raw) ? zh : en);
   // AI 可能在等学习者作答：这里不抢着填，由后端判断后给出不含答案的建议
   if (/"type"\s*:\s*"(?:micro_quiz|code_playground)"/.test(raw) || /[？?]/.test(stripped.slice(-400))) return "";
 
   if (last.threadProposals && last.threadProposals.some((p) => !p.threadId)) {
-    return "那就按你规划的支线路线推进，我们先从第一个方向开始拆解，结合具体例子讲讲。";
+    return say(
+      "那就按你规划的支线路线推进，我们先从第一个方向开始拆解，结合具体例子讲讲。",
+      "Let's follow the threads you planned. Start with the first one and walk me through it with a concrete example.",
+    );
   }
   if (raw.includes("```knowgap-widget")) {
     if (raw.includes('"step_simulator"')) {
-      return "我看完上面的分步推演了，能针对最关键的那一步变化，再给我出一个变式例子考考我吗？";
+      return say(
+        "我看完上面的分步推演了，能针对最关键的那一步变化，再给我出一个变式例子考考我吗？",
+        "I've gone through the steps above. Can you test me with a variation on the most important one?",
+      );
     }
     if (raw.includes('"comparison_matrix"')) {
-      return "对比表很清楚，那就顺着这几者的核心区别，带我看看实际应用中最容易踩的坑有哪些？";
+      return say(
+        "对比表很清楚，那就顺着这几者的核心区别，带我看看实际应用中最容易踩的坑有哪些？",
+        "The comparison is clear. Which mistakes do people make most often when they apply these in practice?",
+      );
     }
   }
 
@@ -197,13 +227,21 @@ export function deriveInstantSuggestion(messages?: ChatMessage[]): string {
     return `那就按你说的来，我们先从「${topic}」开始，结合具体例子深入讲讲，然后再出题考我。`;
   }
 
-  return "那就按你说的思路往下推进，结合具体例子把核心机制展开讲讲，顺便出个小问题检验我。";
+  return say(
+    "那就按你说的思路往下推进，结合具体例子把核心机制展开讲讲，顺便出个小问题检验我。",
+    "Let's keep going that way. Explain the core idea with a concrete example, then check me with a quick question.",
+  );
+}
+
+/** 别的空间的专属技能在这里用不了，不列出来 */
+export function skillsForSpace(mentions: MentionItem[], subjectId: string | null): MentionItem[] {
+  return mentions.filter((m) => m.kind === "skill" && (!m.subjectId || m.subjectId === subjectId));
 }
 
 export function Composer({
   value: draft, onChange: onChangeRaw, onSend, onStop, onRevise, phase, busy, problems = [], onStartExercise, autoFocusKey,
   placeholder, hero = false, inputId = COMPOSER_ID, quote, onQuote, onClearQuote,
-  conversationId, acceptUnscoped = false, messages, generalChat = false, ensureConversation, onFilesCleared,
+  conversationId, acceptUnscoped = false, messages, generalChat = false, subjectId = null, textOnly = false, ensureConversation, onFilesCleared,
   modelKey = null, onModelKeyChange, modelClient, mode = null, onModeChange,
 }: ComposerProps) {
   const { t, tx } = useI18n();
@@ -250,7 +288,7 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [plusPane, setPlusPane] = useState<"root" | "skills" | "exercises">("root");
+  const [plusPane, setPlusPane] = useState<"root" | "files" | "skills" | "exercises">("root");
   const [formatBarOpen, setFormatBarOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   // 菜单往上开还是往下开：按打开那一刻按钮上下各有多少空间决定（首页输入框在页面中间，往上不一定放得下）
@@ -271,7 +309,7 @@ export function Composer({
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const pendingRef = useRef<PendingFile[]>([]);
   const [imageUploads, setImageUploads] = useState(0);
-  const [dragging, setDragging] = useState(false);
+  const [dragging, setDragging] = useState<"files" | "material" | null>(null);
   const fileSeq = useRef(0);
   const dragDepth = useRef(0);
   const convRef = useRef(conversationId);
@@ -294,6 +332,11 @@ export function Composer({
   const [activeIdx, setActiveIdx] = useState(0);
   const [mentions, setMentions] = useState<MentionItem[]>([]);
   const [mentionsLoading, setMentionsLoading] = useState(false);
+  const [materials, setMaterials] = useState<CourseMaterial[]>([]);
+  const [spaceNames, setSpaceNames] = useState<Record<string, string>>({});
+  const [materialsState, setMaterialsState] = useState<"loading" | "ready" | "error">("loading");
+  const [materialQuery, setMaterialQuery] = useState("");
+  const materialsRequest = useRef(0);
   const dismissedStart = useRef(-1);
   const mentionsFetchedAt = useRef(0);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -395,6 +438,14 @@ export function Composer({
       onChange(detail.text);
       textareaRef.current?.focus();
     };
+    const onAttachMaterial = (event: Event) => {
+      const detail = (event as CustomEvent<AttachMaterialDetail>).detail;
+      if (!detail?.material || detail.handled || !ownsWidgetEvent(detail.conversationId)) return;
+      detail.handled = true;
+      attachRef.current(detail.material);
+      // 资料面板可能刚收起来，等输入框能用了再聚焦
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    };
     const onEnvSync = (event: Event) => {
       const detail = (event as CustomEvent<{ workspace: string; autoApprove: boolean; memoryWriteApproval: boolean }>).detail;
       if (detail) {
@@ -408,14 +459,18 @@ export function Composer({
     window.addEventListener(WIDGET_ASK_EVENT, onWidgetAsk);
     window.addEventListener(WIDGET_SEND_EVENT, onWidgetSend);
     window.addEventListener(AGENT_ENV_EVENT, onEnvSync);
+    window.addEventListener(ATTACH_MATERIAL_EVENT, onAttachMaterial);
     return () => {
       window.removeEventListener(EFFORT_EVENT, onSync);
       window.removeEventListener(WIDGET_ASK_EVENT, onWidgetAsk);
       window.removeEventListener(WIDGET_SEND_EVENT, onWidgetSend);
       window.removeEventListener(AGENT_ENV_EVENT, onEnvSync);
+      window.removeEventListener(ATTACH_MATERIAL_EVENT, onAttachMaterial);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- subscribe once
   }, []);
+
+  const attachRef = useRef<(material: MaterialRef) => void>(() => undefined);
 
   // 划词浮条联动（仅响应本会话）：设置引用条，或临时放入文本后直接发送。
   const latest = useRef({ value, onChange, onQuote });
@@ -656,7 +711,7 @@ export function Composer({
       setImageUploads(0);
       setFileHint("");
       setAttachNote("");
-      setDragging(false);
+      setDragging(null);
       dragDepth.current = 0;
     }
     return () => { uploadEpoch.current += 1; };
@@ -725,13 +780,32 @@ export function Composer({
     }
   }, [addImageMarker, conversationId, ensureConversation, generating, locked, tx, updatePending, writeDraft]);
 
+  /** 资料库里已有的资料：不用再传一次，直接挂成附件，已经写的文字不动 */
+  const attachMaterial = useCallback((material: MaterialRef) => {
+    setAttachNote("");
+    if (textOnly) { setAttachNote(tx("助理暂不支持附件，请在学习空间或普通对话里上传。")); return; }
+    if (locked) { setFileHint(tx("消息正在发送，稍等一下再添加资料。")); return; }
+    const current = parseFileMarkers(draftRef.current);
+    setFileHint("");
+    if (current.files.some((file) => file.id === material.id)) return;
+    if (current.files.length + pendingRef.current.length >= MAX_FILE_MARKERS) {
+      setFileHint(tx("每条消息最多 {count} 个文件附件", { count: MAX_FILE_MARKERS }));
+      return;
+    }
+    const file = materialToFile(material);
+    rememberFile(file);
+    writeDraft([...current.files, file], current.files.length ? current.body : draftRef.current);
+  }, [locked, textOnly, tx, writeDraft]);
+  useEffect(() => { attachRef.current = attachMaterial; });
+
   // Ctrl+V：剪贴板里的图片和文件直接当附件上传；纯文字照常粘贴
   const onPaste = useCallback((event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(event.clipboardData.files);
     if (files.length === 0) return;
     event.preventDefault();
+    if (textOnly) { setAttachNote(tx("助理暂不支持附件，请在学习空间或普通对话里上传。")); return; }
     for (const file of files) void addFile(file);
-  }, [addFile]);
+  }, [addFile, textOnly, tx]);
 
   // 首页预建的对话只为承接文件：文件全被移除后通知上层删掉它，避免侧栏出现空对话
   const hadFiles = useRef(false);
@@ -748,28 +822,44 @@ export function Composer({
   }, [bodyOf, writeDraft]);
 
   const onDragEnter = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!hasFiles(event)) return;
+    const kind = dragKind(event);
+    if (!kind) return;
     event.preventDefault();
+    if (textOnly) return;
     dragDepth.current += 1;
-    if (dragDepth.current === 1) setDragging(true);
-  }, []);
+    if (dragDepth.current === 1) setDragging(kind);
+  }, [textOnly]);
 
   const onDragLeave = useCallback(() => {
     dragDepth.current = Math.max(0, dragDepth.current - 1);
-    if (dragDepth.current === 0) setDragging(false);
+    if (dragDepth.current === 0) setDragging(null);
   }, []);
 
   const onDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
-      if (!hasFiles(event)) return;
+      const kind = dragKind(event);
+      if (!kind) return;
       event.preventDefault();
       dragDepth.current = 0;
-      setDragging(false);
+      setDragging(null);
+      if (kind === "material") {
+        try {
+          const item = JSON.parse(event.dataTransfer.getData(MATERIAL_DRAG_TYPE)) as
+            { kind?: string; id?: string; title?: string; pageCount?: number; subjectId?: string | null };
+          if (item.kind === "folder") setFileHint(tx("文件夹不能整个引用，请拖里面的一份资料。"));
+          else if (item.id && item.title) {
+            attachMaterial({ id: item.id, title: item.title, pageCount: item.pageCount ?? 0, subjectId: item.subjectId });
+            textareaRef.current?.focus();
+          }
+        } catch { /* 不是资料库里的条目 */ }
+        return;
+      }
       const files = Array.from(event.dataTransfer.files);
       if (files.length === 0) return;
+      if (textOnly) { setAttachNote(tx("助理暂不支持附件，请在学习空间或普通对话里上传。")); return; }
       for (const file of files) void addFile(file);
     },
-    [addFile],
+    [addFile, attachMaterial, textOnly, tx],
   );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -799,7 +889,7 @@ export function Composer({
       const items: MentionItem[] = [];
       if (skillsRes.status === "fulfilled") {
         for (const skill of skillsRes.value) {
-          if (skill.enabled) items.push({ key: `skill:${skill.id}`, kind: "skill", name: skill.name, hint: skill.description || skill.triggerKeywords || tx("自定义") });
+          if (skill.enabled) items.push({ key: `skill:${skill.id}`, kind: "skill", subjectId: skill.subjectId, name: skill.name, hint: skill.description || skill.triggerKeywords || tx("自定义") });
         }
       }
       if (treeRes.status === "fulfilled") {
@@ -816,28 +906,51 @@ export function Composer({
     });
   };
 
+  // 资料随时可能上传、改名或删除：每次打开菜单都重读，读到之前先显示上一次的
+  const loadMaterials = () => {
+    const request = ++materialsRequest.current;
+    setMaterialsState((state) => (state === "ready" ? state : "loading"));
+    void Promise.allSettled([createMaterialClient().list(), chatApi.listSubjects()]).then(([list, spaces]) => {
+      if (request !== materialsRequest.current) return;
+      if (spaces.status === "fulfilled") setSpaceNames(Object.fromEntries(spaces.value.map((space) => [space.id, space.name])));
+      if (list.status === "fulfilled") setMaterials(list.value);
+      setMaterialsState(list.status === "fulfilled" ? "ready" : "error");
+    });
+  };
+  const materialHint = (material: CourseMaterial) => [
+    material.subjectId ? spaceNames[material.subjectId] ?? tx("其他学习空间") : tx("通用资料"),
+    scaleOf(materialToFile(material)),
+  ].filter(Boolean).join(" · ");
+
   const syncTrigger = (text: string, caret: number) => {
-    const next = locked ? null : detectTrigger(text, caret);
+    const next = locked || textOnly ? null : detectTrigger(text, caret);
     if (!next) dismissedStart.current = -1;
     if (next && next.start === dismissedStart.current) {
       setTrigger(null);
       return;
     }
     if (next) loadMentions();
+    if (next && trigger?.start !== next.start) loadMaterials();
     const same = trigger && next && trigger.start === next.start && trigger.query === next.query;
     if (same) return;
     setTrigger(next);
     setActiveIdx(0);
   };
 
-  const mentionItems = trigger
+  const matchedMaterials = trigger ? findMaterials(materials, trigger.query, subjectId) : [];
+  // 还没输入文字时，空间里先只列自己的和通用的资料；一份都没有才列其他空间的
+  const nearbyMaterials = subjectId && trigger && !trigger.query
+    ? matchedMaterials.filter((item) => !item.subjectId || item.subjectId === subjectId) : [];
+  const mentionItems: MentionItem[] = trigger
     ? [
-        ...mentions.filter((m) => m.kind === "skill" && m.name.toLowerCase().includes(trigger.query)).slice(0, 6),
+        ...(nearbyMaterials.length ? nearbyMaterials : matchedMaterials).slice(0, trigger.query ? 8 : 5)
+          .map((item) => ({ key: `material:${item.id}`, kind: "material" as const, name: item.title, hint: materialHint(item), material: item })),
+        ...skillsForSpace(mentions, subjectId).filter((m) => m.name.toLowerCase().includes(trigger.query)).slice(0, 6),
         ...mentions.filter((m) => m.kind === "file" && m.name.toLowerCase().includes(trigger.query)).slice(0, 10),
       ]
     : [];
-  const popupOpen = trigger !== null;
   const popupCount = mentionItems.length;
+  const popupOpen = trigger !== null && (popupCount > 0 || trigger.query.length <= MENTION_EMPTY_MAX);
 
   const insertAtTrigger = (insert: string) => {
     if (!trigger) return;
@@ -854,7 +967,11 @@ export function Composer({
     });
   };
 
-  const pickMention = (item: MentionItem) => insertAtTrigger(`@[${item.name}] `);
+  const pickMention = (item: MentionItem) => {
+    if (!item.material) { insertAtTrigger(`@[${item.name}] `); return; }
+    insertAtTrigger("");
+    attachMaterial(item.material);
+  };
   const pickActive = (index: number) => {
     const item = mentionItems[index];
     if (item) pickMention(item);
@@ -971,9 +1088,17 @@ export function Composer({
   };
 
   const skillItems = useMemo(() => {
-    const custom = mentions.filter((m) => m.kind === "skill");
+    const custom = skillsForSpace(mentions, subjectId);
     return { custom, totalCount: custom.length };
-  }, [mentions]);
+  }, [mentions, subjectId]);
+
+  const paneMaterials = plusPane === "files" ? findMaterials(materials, materialQuery, subjectId).slice(0, 50) : [];
+  const pickFromPane = (material: CourseMaterial) => {
+    setMenuOpen(false);
+    setPlusPane("root");
+    attachMaterial(material);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
 
   const openPlusMenu = () => {
     setPlusPane("root");
@@ -994,7 +1119,7 @@ export function Composer({
   const popupId = `${inputId}-popup`;
 
   return (
-    <div className={cx(styles.composer, hero && styles.hero, dragging && styles.dragging)}>
+    <div className={cx(styles.composer, hero && styles.hero, textOnly && styles.pill, dragging && styles.dragging)} data-keep-panel>
       {!hero && <PlanBar conversationId={conversationId} busy={generating || busy} />}
       {!hero && <OutboxBar conversationId={conversationId} />}
       {generating && (phase === "reconnecting" || value.trim()) && <div className={styles.generationHint}>
@@ -1008,12 +1133,15 @@ export function Composer({
         className={cx(styles.box, locked && styles.locked)}
         onDragEnter={onDragEnter}
         onDragOver={(event) => {
-          if (hasFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = locked || generating ? "none" : "copy"; }
+          const kind = dragKind(event);
+          if (!kind) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = locked || textOnly || (kind === "files" && generating) ? "none" : "copy";
         }}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
       >
-        {dragging && <div className={styles.dropOverlay} aria-hidden>{tx("将文件拖放到这里")}</div>}
+        {dragging && <div className={styles.dropOverlay} aria-hidden>{dragging === "material" ? tx("放到这里，引用这份资料") : tx("将文件拖放到这里")}</div>}
         <input
           ref={fileInputRef}
           type="file"
@@ -1032,7 +1160,7 @@ export function Composer({
         )}
         {imageUploads > 0 && <p className={styles.fileNote} role="status">{tx("正在上传图片…")}</p>}
         {fileHint && (
-          <p className={styles.wsError} role="alert">
+          <p className={styles.attachNote} role="alert">
             {fileHint}
             {" "}
             <button type="button" className={styles.dismissFileHint} onClick={() => setFileHint("")}>
@@ -1125,7 +1253,7 @@ export function Composer({
           <div className={styles.cmdMenu} role="listbox" id={popupId} aria-label={tx("引用")}>
             <p className={styles.menuLabel}>
               <AtSign size={12} aria-hidden />
-              {tx("引用 Skill 或工作区文件")}
+              {tx("引用资料或 Skill")}
             </p>
             <div className={styles.cmdScroll}>
               {mentionItems.map((item, idx) => (
@@ -1147,11 +1275,12 @@ export function Composer({
                     <span className={styles.cmdTitle}>{item.name}</span>
                     <span className={styles.cmdDesc}>{item.hint}</span>
                   </span>
-                  <span className={styles.cmdTag}>{item.kind === "skill" ? "Skill" : tx("文件")}</span>
+                  <span className={styles.cmdTag}>{item.kind === "skill" ? "Skill" : item.kind === "material" ? tx("资料") : tx("工作区")}</span>
                 </button>
               ))}
               {popupCount === 0 && (
-                <p className={styles.cmdEmpty}>{mentionsLoading ? tx("正在读取 Skills 与工作区文件…") : tx("没有匹配的 Skill 或文件")}</p>
+                <p className={styles.cmdEmpty}>{materialsState === "error" ? tx("资料列表没有读出来，请稍后再试。")
+                  : mentionsLoading || materialsState === "loading" ? tx("正在读取资料和 Skills…") : tx("没有匹配的资料或 Skill")}</p>
               )}
             </div>
           </div>
@@ -1207,7 +1336,7 @@ export function Composer({
       </div>
       <div className={styles.toolbar}>
         <div className={styles.leftTools}>
-          <div className={styles.menuAnchor} ref={menuRef}>
+          {!textOnly && <div className={styles.menuAnchor} ref={menuRef}>
             <button
               type="button"
               className={styles.tool}
@@ -1231,7 +1360,7 @@ export function Composer({
               <Plus size={16} aria-hidden />
             </button>
             {menuOpen && (
-              <div className={cx(styles.menu, menuDown && styles.menuDown)} role="menu">
+              <div className={cx(styles.menu, menuDown && styles.menuDown, plusPane === "files" && styles.menuWide)} role="menu">
                 {plusPane === "root" ? (
                   <>
                     <button
@@ -1246,6 +1375,19 @@ export function Composer({
                       <span className={styles.lobeMenuLeft}>
                         <Paperclip size={15} aria-hidden />
                         <span>{t("composer.attach")}</span>
+                      </span>
+                      <ChevronRight size={14} className={styles.lobeMenuArrow} aria-hidden />
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.lobeMenuItem}
+                      onClick={() => { setMaterialQuery(""); loadMaterials(); setPlusPane("files"); }}
+                    >
+                      <span className={styles.lobeMenuLeft}>
+                        <Library size={15} aria-hidden />
+                        <span>{t("composer.library")}</span>
                       </span>
                       <ChevronRight size={14} className={styles.lobeMenuArrow} aria-hidden />
                     </button>
@@ -1364,6 +1506,49 @@ export function Composer({
                     </button>
                     )}
                   </>
+                ) : plusPane === "files" ? (
+                  <>
+                    <div className={styles.lobeSubhead}>
+                      <button type="button" className={styles.lobeBackBtn} onClick={() => setPlusPane("root")}>
+                        <ChevronLeft size={14} aria-hidden />
+                        <span>{t("composer.back")}</span>
+                      </button>
+                    </div>
+                    <input
+                      type="search"
+                      className={styles.menuSearch}
+                      value={materialQuery}
+                      placeholder={tx("搜索资料名称")}
+                      aria-label={tx("搜索资料名称")}
+                      autoFocus={window.matchMedia("(pointer: fine)").matches}
+                      onChange={(event) => setMaterialQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" || event.nativeEvent.isComposing || !paneMaterials.length) return;
+                        event.preventDefault();
+                        pickFromPane(paneMaterials[0]);
+                      }}
+                    />
+                    <div className={styles.cmdScroll}>
+                      {paneMaterials.map((item) => (
+                        <button key={item.id} type="button" role="menuitem" className={styles.cmdItem} title={item.title}
+                          onClick={() => pickFromPane(item)}>
+                          <span className={styles.cmdIcon}><FileText size={14} aria-hidden /></span>
+                          <span className={styles.cmdBody}>
+                            <span className={styles.cmdTitle}>{item.title}</span>
+                            <span className={styles.cmdDesc}>{materialHint(item)}</span>
+                          </span>
+                          {parsedDraft.files.some((file) => file.id === item.id) && <span className={styles.cmdTag}>{tx("已添加")}</span>}
+                        </button>
+                      ))}
+                      {paneMaterials.length === 0 && (
+                        <p className={styles.cmdEmpty}>
+                          {materialsState === "error" ? tx("资料列表没有读出来，请稍后再试。")
+                            : materialsState === "loading" ? tx("正在读取资料…")
+                            : materials.length ? tx("没有找到这份资料") : tx("资料库里还没有文件，可以先上传。")}
+                        </p>
+                      )}
+                    </div>
+                  </>
                 ) : plusPane === "exercises" ? (
                   <>
                     <div className={styles.lobeSubhead}>
@@ -1446,11 +1631,11 @@ export function Composer({
                 )}
               </div>
             )}
-          </div>
+          </div>}
 
           {/* 状态徽标：只在开启自动批准 / 绑定工作区时出现，点击打开 + 菜单里的对应项 */}
           <div className={styles.menuAnchor} ref={wsRef}>
-            {(autoApprove || workspace) && (
+            {!textOnly && (autoApprove || workspace) && (
               <span className={styles.statusBadges}>
                 {autoApprove && (
                   <button

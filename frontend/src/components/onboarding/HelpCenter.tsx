@@ -1,9 +1,10 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { GUIDES_RESET_EVENT, checklistDismissKey, checklistDoneKey, resetCoachmarks } from "./coach";
 import { useI18n } from "@/components/LanguageProvider";
+import { LeavingContext } from "@/components/ui/Leave";
 import { useQuickShortcut } from "@/hooks/useQuickShortcut";
 import styles from "./HelpCenter.module.css";
 
@@ -58,11 +59,14 @@ export function HelpCenter({ desktop, userId, onClose, onTry }: HelpCenterProps)
   const shortcut = useQuickShortcut();
   const keys = desktop && shortcut ? [...KEYS, [shortcut, "随时快问"]] : KEYS;
   const panel = useRef<HTMLDivElement>(null);
+  const leaving = useContext(LeavingContext);
   const close = useRef(onClose);
   close.current = onClose;
   const [position, setPosition] = useState({ left: 12, bottom: 56, maxHeight: 600 });
 
+  // 开始淡出就撤掉监听、归还焦点，不等卸载
   useLayoutEffect(() => {
+    if (leaving) return;
     const trigger = document.getElementById("help-trigger");
     const place = () => {
       const rect = trigger?.getBoundingClientRect();
@@ -100,10 +104,10 @@ export function HelpCenter({ desktop, userId, onClose, onTry }: HelpCenterProps)
       window.removeEventListener("scroll", place, true);
       trigger?.focus({ preventScroll: true });
     };
-  }, []);
+  }, [leaving]);
 
   return createPortal(
-      <div ref={panel} id="help-panel" className={styles.panel} style={{ left: position.left, bottom: position.bottom, maxHeight: position.maxHeight }} role="dialog" aria-labelledby="help-title" tabIndex={-1}>
+      <div ref={panel} id="help-panel" className={styles.panel} style={{ left: position.left, bottom: position.bottom, maxHeight: position.maxHeight }} role="dialog" aria-labelledby="help-title" tabIndex={-1} data-leaving={leaving || undefined} inert={leaving}>
         <header>
           <h2 id="help-title">{tx("帮助")}</h2>
           <button type="button" onClick={onClose} aria-label={tx("关闭帮助")}>{tx("关闭")}</button>

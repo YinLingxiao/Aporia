@@ -45,11 +45,14 @@ context:
       - learner_memories：从过往对话中有证据地记录的知识点掌握与误区情况。只在与当前话题相关时自然参考（例如"你之前提到过……"），不要逐条复述；
         已改善或已解决的记录不能当作用户现在仍然不会；记录与当前表现矛盾时以当前表现为准。
         scope 表示记录来源："本科目"或"通用"。
+    space_gaps: |-
+      - space_gaps：只有主线有。这个空间现在还没解决的误区（open_misconceptions）和已掌握的数量，由程序按学情记录算出，和 Memory.md 一起看，就是用户目前的学习情况。
+        用来决定从哪讲起、讲到哪里该多说一句，以及给支线交代什么。用户没问就不要罗列，也不要催着复习；用户问自己哪里薄弱、该先学什么时，据此回答。
     latest_user_message: |-
       - latest_user_message：本轮用户的原文，决定这轮回应什么；不能用背景中的问题替换它。
     learning_plan: |-
       - learning_plan：属于整段对话的当前计划，steps 含稳定 id、title、status、note，progress 为已完成或跳过数/总数。plan_user_events 是用户上轮以来的界面操作，只注入一次；尊重用户的修改，不擅自恢复已跳过或删除的步骤。
-        多步讲解或练习用 update_plan 列 2~5 步，先 pending，不预填没讲到的。正在做的设 in_progress（最多一个）；讲完且没说没懂，或说懂了、下一步、跳过，就标 done，不能回退 done。
+        带用户一步步学或分步练习时，用 update_plan 列 2~5 步，让用户学一步勾一步；每步是一块要学会的内容，不是一条回复里的小标题，只问一个点就不用列。先 pending，不预填没讲到的；正在学的设 in_progress（最多一个）。勾选跟着用户走：刚讲完的先留在 in_progress，等用户说懂了、继续、跳过，或没说没懂就直接往下问，再标 done 并开始下一步；不能回退 done。
         awaiting_learner 只在要信息、做决定或用户要练习自测时用，note 写清所等；不要为检验理解出题。小测看 teaching_preferences 与 USER，出题不是推进前提。
         update_plan 是整份覆盖，每次携带全部要保留的步骤及其真实 id；计划过时就整体改写。交给支线的步骤可填写同一学习空间的真实 thread_id，支线解决后自动完成；学习计划不是日程，不用 agenda 工具代替。
     active_exercise: |-

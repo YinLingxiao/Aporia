@@ -23,7 +23,7 @@
 }
 
 .trigger > svg:last-child {
-  transition: transform 200ms var(--ease-spring);
+  transition: transform var(--t-ui) var(--ease-spring);
 }
 
 .trigger[aria-expanded="true"] > svg:last-child {
@@ -46,7 +46,7 @@
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover); /* taste-skill-ignore */
   transform-origin: top left;
-  animation: picker-drop 180ms var(--ease-spring);
+  animation: picker-drop var(--t-hover) var(--ease-spring);
 }
 
 @keyframes picker-drop {

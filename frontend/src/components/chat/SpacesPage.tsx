@@ -196,11 +196,10 @@ export function SpacesPage(props: SpacesPageProps) {
               )}
             </div>
 
-            <button className={styles.createBtn} onClick={props.onCreate}>
-              <span>{t("spaces.new")}</span>
-              <span className={styles.createDivider} aria-hidden />
+            {props.subjects.length > 0 && <button className={styles.createBtn} onClick={props.onCreate}>
               <Plus size={14} aria-hidden />
-            </button>
+              <span>{t("spaces.new")}</span>
+            </button>}
           </div>
         </header>
 

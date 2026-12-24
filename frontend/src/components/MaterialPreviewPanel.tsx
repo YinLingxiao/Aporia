@@ -25,6 +25,7 @@ import {
 import { createMaterialClient, type ExtractedText } from "@/lib/api/material-client";
 import { toApiError } from "@/lib/api/errors";
 import { cx } from "@/lib/cx";
+import { useDismissablePanel } from "@/hooks/useDismissablePanel";
 import { clampPptxScale, pptxFrameDocument, renderPptxDocument, type RenderedPptx } from "@/lib/materials/pptx";
 import type { CourseMaterial } from "@/lib/types";
 import { Markdown, type CitationPreviewTarget } from "./chat/Markdown";
@@ -848,6 +849,9 @@ export function MaterialPreviewPanel({ material: providedMaterial, citation, ini
   const state = useMaterialBytes(material ?? null);
   const [fullscreen, setFullscreen] = useState(false);
 
+  const panelRef = useRef<HTMLElement>(null);
+  useDismissablePanel(Boolean(citation || providedMaterial), panelRef, onClose);
+
   useEffect(() => { setFullscreen(false); }, [material?.id, citation?.documentId]);
 
   // 全屏时锁住页面滚动，Esc 先退出全屏；关闭面板或卸载时恢复原状。
@@ -872,6 +876,7 @@ export function MaterialPreviewPanel({ material: providedMaterial, citation, ini
   const title = citation?.title ?? material?.title ?? "";
   return (
     <aside
+      ref={panelRef}
       className={cx(styles.panel, citation && styles.citationPanel, fullscreen && styles.panelFullscreen)}
       aria-label={citation ? t("sources.preview") : tx("资料预览")}
       aria-modal={fullscreen || undefined}

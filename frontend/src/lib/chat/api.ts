@@ -11,9 +11,9 @@ import type {
   MemoryWriteItem, SpaceInput, QuizAttemptResult, ReviewProposal, StreamEvent, Subject, TokenUsage, SpaceUsage,
   SpaceMaterialDisposition, SpaceMemorySync, SpaceMemorySyncStatus, SpaceMemoryNotes, SpaceMemoryConsolidation, SpaceThreadNote,
   CuratedMemoryTarget, MemoryImportPreview, MemoryMarkdownFiles, MemoryVersion, MemoryVersionSummary,
-  CustomSkill, CustomSkillDraft, CustomSkillVersion, SkillImportPreview, SkillWriteItem,
+  CustomSkill, CustomSkillDraft, CustomSkillVersion, SkillImportPreview, LateSkillWrite, SkillWriteItem, TaskList,
   SpaceOutline, OutlineEdit, RouteDecision, RouteDraft, RouteItem,
-  DailyTaskPlan, LearningActivity,
+  DailyTaskPlan, LearningActivity, StudySuggestion, StudySuggestionReason,
 } from "./types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- wire payloads are mapped field by field below */
@@ -129,8 +129,11 @@ export function mapMemoryWrites(raw: Wire): MemoryWriteItem[] {
   return (Array.isArray(raw) ? raw : []).filter((item: Wire) => item && typeof item.id === "string" && item.id)
     .map((item: Wire): MemoryWriteItem => ({
       id: String(item.id),
-      layer: item.layer === "MEMORY" ? "MEMORY" : "USER",
+      layer: item.layer === "MEMORY" || item.layer === "SPACE" ? item.layer : "USER",
       content: String(item.content ?? ""),
+      ...(item.action === "patch" || item.action === "remove"
+        ? { action: item.action, oldText: String(item.old_text ?? "") } : {}),
+      ...(typeof item.subject_id === "string" ? { subjectId: item.subject_id } : {}),
       ...(Array.isArray(item.source_spaces) ? { sourceSpaces: sourceSpaces(item.source_spaces) } : {}),
     }));
 }
@@ -147,6 +150,46 @@ function mapAgentNotes(data: Wire): AgentNotesView {
       ...item, resolved: Boolean(byId.get(item.id)?.resolved), updatedAt: byId.get(item.id)?.updated_at ?? null,
     })),
   };
+}
+
+const STUDY_SUGGESTION_REASONS = new Set<StudySuggestionReason>([
+  "repeated_misconception",
+  "misconception",
+  "quiz_wrong",
+  "low_mastery",
+  "deadline_soon",
+]);
+
+export function mapStudySuggestions(raw: Wire): StudySuggestion[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item: Wire): StudySuggestion[] => {
+    if (!item || typeof item.id !== "string" || !item.id) return [];
+    const reasons = Array.isArray(item.reasons)
+      ? item.reasons.filter((reason: unknown): reason is StudySuggestionReason => (
+        typeof reason === "string" && STUDY_SUGGESTION_REASONS.has(reason as StudySuggestionReason)
+      ))
+      : [];
+    const evidence = Array.isArray(item.evidence)
+      ? item.evidence.flatMap((entry: Wire) => {
+        if (!entry || typeof entry !== "object") return [];
+        const text = String(entry.text ?? "");
+        if (!text) return [];
+        return [{ kind: String(entry.kind ?? ""), text, createdAt: String(entry.created_at ?? "") }];
+      })
+      : [];
+    const rawMinutes = Number(item.minutes);
+    return [{
+      id: item.id,
+      subjectId: typeof item.subject_id === "string" && item.subject_id ? item.subject_id : null,
+      subjectName: typeof item.subject_name === "string" && item.subject_name ? item.subject_name : null,
+      topic: String(item.topic ?? ""),
+      reasons,
+      evidence,
+      minutes: Number.isFinite(rawMinutes) && rawMinutes > 0 ? Math.round(rawMinutes) : 0,
+      advice: String(item.advice ?? ""),
+      taskId: typeof item.task_id === "string" && item.task_id ? item.task_id : null,
+    }];
+  });
 }
 
 function mapReviewProposal(data: Wire): ReviewProposal {
@@ -192,6 +235,7 @@ function mapSkillWrites(raw: Wire): SkillWriteItem[] | undefined {
     return [{
       id: item.id, skillId: item.skill_id, action: item.action, name: String(item.name ?? ""),
       description: String(item.description ?? ""), content: String(item.content ?? ""), revoked: item.revoked === true,
+      extends: item.extends ?? null,
     }];
   });
 }
@@ -208,6 +252,7 @@ function mapMessage(data: Wire): ChatMessage {
     memoryChanges: mapMemoryChanges(data.memory_changes),
     memoryWrites: Array.isArray(data.memory_writes) ? mapMemoryWrites(data.memory_writes) : undefined,
     skillWrites: mapSkillWrites(data.skill_writes),
+    usedSkills: data.used_skills ?? [],
     usedMemoryIds: data.used_memory_ids ?? [],
     suggestedProblemId: data.suggested_problem_id ?? null,
     sources: (data.sources ?? []).map((source: WireSource) => mapSource(source)),
@@ -228,7 +273,7 @@ function mapMessage(data: Wire): ChatMessage {
       content: String(data.preference_prompt.content ?? ""),
     } : null,
     nextActions: (Array.isArray(data.next_actions) ? data.next_actions : []).filter((item: string) =>
-      item === "quiz" || item === "schedule" || item === "save_note" || item === "weak_points"),
+      item === "quiz" || item === "schedule" || item === "save_note"),
     checkpointAvailable: Boolean(data.checkpoint_available),
     checkpointBlockedReason: data.checkpoint_blocked_reason ?? null,
     threadProposals: (data.thread_proposals ?? []).map((p: Wire) => ({
@@ -236,6 +281,7 @@ function mapMessage(data: Wire): ChatMessage {
     })),
     reviewProposal: data.review_proposal ? mapReviewProposal(data.review_proposal) : null,
     routeDraft: data.route_draft ? mapRouteDraft(data.route_draft) : null,
+    studySuggestions: mapStudySuggestions(data.study_suggestions),
     dispatchedThreads: (Array.isArray(data.dispatched_threads) ? data.dispatched_threads : [])
       .map((item: Wire) => ({ threadId: String(item.thread_id) })),
     systemEvent: data.system_event && data.system_event.type ? {
@@ -249,6 +295,7 @@ function mapMessage(data: Wire): ChatMessage {
       takeaways: data.thread_summary.takeaways ?? [], memoryIds: data.thread_summary.memory_ids ?? [],
     } : null,
     planChanges: mapPlanChanges(data.plan_changes),
+    taskList: mapTaskList(data.task_list),
     createdAt: data.created_at,
   };
 }
@@ -357,6 +404,10 @@ function mapEvent(type: string, data: Wire): StreamEvent | null {
       return { type: "tool_end", id: String(data.id), name: String(data.name ?? ""), ok: Boolean(data.ok), output: String(data.output ?? "") };
     case "plan":
       return { type: "plan", plan: mapPlan(data) };
+    case "tasks": {
+      const taskList = mapTaskList(data);
+      return taskList && { type: "tasks", taskList };
+    }
     default:
       return null;
   }
@@ -416,7 +467,22 @@ function mapCustomSkillSnapshot(item: Wire): CustomSkillVersion["snapshot"] {
 }
 
 function mapCustomSkill(item: Wire): CustomSkill {
-  return { id: item.id, ...mapCustomSkillSnapshot(item) };
+  return {
+    id: item.id, ...mapCustomSkillSnapshot(item),
+    subjectId: item.subject_id ?? null, useCount: Number(item.use_count ?? 0), lastUsedAt: item.last_used_at ?? null,
+    extends: item.extends ?? null,
+  };
+}
+
+function mapTaskList(raw: Wire): TaskList | null {
+  if (!Array.isArray(raw?.steps) || raw.steps.length === 0) return null;
+  return {
+    intro: String(raw.intro ?? ""),
+    steps: raw.steps.map((step: Wire) => ({
+      title: String(step?.title ?? ""),
+      status: ["in_progress", "completed", "skipped"].includes(step?.status) ? step.status : "pending",
+    })),
+  };
 }
 
 function toSystemSkill(item: Wire): SystemSkill {
@@ -508,6 +574,22 @@ export const chatApi = {
   /** 会话内每个代码实验台最近一次运行，key 为 playgroundId，打开时用来恢复代码 */
   listPlaygroundRuns(conversationId: string): Promise<Record<string, PlaygroundRun>> {
     return request(root, `${path(conversationId)}/playground-runs`, { cache: "no-store" });
+  },
+  async getAssistant(): Promise<Conversation> {
+    return mapConversation(await request(root, "/api/assistant", { cache: "no-store" }));
+  },
+  async scheduleStudySuggestion(
+    conversationId: string,
+    messageId: string,
+    suggestionId: string,
+    scheduledDate: string,
+  ): Promise<StudySuggestion[]> {
+    const data = await request<Wire>(
+      root,
+      `${path(conversationId)}/messages/${encodeURIComponent(messageId)}/study-suggestions/${encodeURIComponent(suggestionId)}/schedule`,
+      { method: "POST", body: JSON.stringify({ scheduled_date: scheduledDate }) },
+    );
+    return mapStudySuggestions(data);
   },
   async listConversations(): Promise<ConversationSummary[]> {
     return (await request<Wire[]>(root, "/api/conversations", { cache: "no-store" })).map(mapSummary);
@@ -839,18 +921,18 @@ export const chatApi = {
     return mapCustomSkill(item);
   },
   async createCustomSkill(input: CustomSkillDraft): Promise<CustomSkill> {
-    const { triggerKeywords, ...fields } = input;
+    const { triggerKeywords, subjectId, ...fields } = input;
     const item = await request<Wire>(root, "/api/skills", {
       method: "POST",
-      body: JSON.stringify({ ...fields, trigger_keywords: triggerKeywords }),
+      body: JSON.stringify({ ...fields, trigger_keywords: triggerKeywords, subject_id: subjectId }),
     });
     return mapCustomSkill(item);
   },
   async updateCustomSkill(id: string, patch: Partial<CustomSkillDraft & Pick<CustomSkill, "enabled">>): Promise<CustomSkill> {
-    const { triggerKeywords, ...fields } = patch;
+    const { triggerKeywords, subjectId, ...fields } = patch;
     const item = await request<Wire>(root, `/api/skills/${encodeURIComponent(id)}`, {
       method: "PATCH",
-      body: JSON.stringify({ ...fields, trigger_keywords: triggerKeywords }),
+      body: JSON.stringify({ ...fields, trigger_keywords: triggerKeywords, subject_id: subjectId }),
     });
     return mapCustomSkill(item);
   },
@@ -873,6 +955,15 @@ export const chatApi = {
       body: JSON.stringify({ message_id: messageId, write_id: writeId }),
     });
     return mapCustomSkill(item);
+  },
+  /** 上次查看之后才学到的做法；第一次调用只拿到起点 */
+  async listSkillWrites(after: string | null): Promise<{ writes: LateSkillWrite[]; cursor: string }> {
+    const data = await request<Wire>(root, `/api/skill-writes${after ? `?after=${encodeURIComponent(after)}` : ""}`, { cache: "no-store" });
+    return {
+      cursor: data.cursor,
+      writes: (data.writes ?? []).flatMap((item: Wire) => (mapSkillWrites([item.write]) ?? [])
+        .map((write) => ({ conversationId: item.conversation_id, messageId: item.message_id, write }))),
+    };
   },
   async deleteCustomSkill(id: string): Promise<void> {
     await request(root, `/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" });

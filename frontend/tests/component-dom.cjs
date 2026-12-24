@@ -161,7 +161,7 @@ async function mount(t, element) {
   const document = new Document();
   const window = Object.assign(new EventTarget(), {
     document, HTMLElement: Element, HTMLIFrameElement: class {},
-    setTimeout, clearTimeout, matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
+    setTimeout, clearTimeout, setInterval, clearInterval, matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
   });
   document.defaultView = window;
   const storage = new Map();

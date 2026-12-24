@@ -9,7 +9,6 @@ import { GeneralPane } from "./panes/GeneralPane";
 import { MemorySettingsPane } from "./panes/MemorySettingsPane";
 import { ModelsPane } from "./panes/ModelsPane";
 import { LocalDataPane, PreferencesPane } from "./panes/PreferencesPane";
-import { ReflectPane } from "./panes/ReflectPane";
 import SkillsPane from "./panes/SkillsPane";
 import { UsagePane } from "./panes/UsagePane";
 import { WorkspacePane } from "./panes/WorkspacePane";
@@ -22,7 +21,7 @@ export type { SettingsTab } from "./types";
 
 export function SettingsDialog({
   source, health, studentId, modelSignal, modelError = "", onCheckHealth, onConfigChange, onTestModel, onClose, user,
-  initialTab = "general", initialGroup, onRename, onUploadAvatar, onRemoveAvatar, onRestartOnboarding,
+  initialTab = "general", initialGroup, leaving = false, onRename, onUploadAvatar, onRemoveAvatar, onRestartOnboarding,
 }: SettingsDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -42,8 +41,10 @@ export function SettingsDialog({
 
   useEffect(() => {
     const dialog = ref.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, []);
+    if (!dialog) return;
+    if (leaving) dialog.close?.();
+    else if (!dialog.open) dialog.showModal();
+  }, [leaving]);
 
   useEffect(() => {
     const scroll = scrollRef.current;
@@ -134,7 +135,6 @@ export function SettingsDialog({
                           aboutExtra={<InterestDomains />}
                           preferencesExtra={preferences}
                           goalsExtra={background}
-                          review={<ReflectPane />}
                         />
                       )}
                     </PreferencesPane>

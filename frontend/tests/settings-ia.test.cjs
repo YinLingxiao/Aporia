@@ -184,7 +184,7 @@ test('the five pages follow wireframe order and show their own settings', async 
   byLabel(group(root, 'memory-tools'), '用一句话修改记忆');
   byLabel(group(root, 'preferences'), '讲解偏好');
   byLabel(group(root, 'goals'), '学习背景');
-  assert.match(group(root, 'review').textContent, /待巩固卡点/);
+  assert.equal(all(root, attr('data-settings-group', 'review')).length, 0);
 
   await click(button(nav(root), names.zh[3]));
   byLabel(group(root, 'identity'), '称呼');
@@ -206,7 +206,7 @@ test('English navigation searches the new page, card and subgroup names', async 
   assert.deepEqual(navigation(root), names.en);
   assert.match(root.textContent, /Adjust the interface, desktop behavior, and software updates\./);
   const search = byLabel(root, 'Search settings');
-  for (const [term, result] of [['account & data', names.en[3]], ['software update', names.en[0]], ['vision settings', names.en[1]], ['review & evidence', names.en[2]]]) {
+  for (const [term, result] of [['account & data', names.en[3]], ['software update', names.en[0]], ['vision settings', names.en[1]], ['goals', names.en[2]]]) {
     await change(search, ` ${term.toUpperCase()} `);
     assert.deepEqual(navigation(root), [result]);
   }
@@ -399,6 +399,9 @@ test('default model and provider preset use bordered animated custom dropdowns',
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
 });
 
+// 弹窗关掉后内容会多留一小会儿淡出
+const faded = () => act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+
 test('the model parameter dialog shows Save only for a changed draft', async (t) => {
   const { open, library } = setup();
   const root = await open(t, 'models');
@@ -420,6 +423,7 @@ test('the model parameter dialog shows Save only for a changed draft', async (t)
 
   await change(context, String(updated));
   await click(button(editor, '保存'));
+  await faded();
   assertNoButton(editor, '保存');
   const [{ models: [saved] }] = await library.listProviders();
   assert.equal(saved.contextWindow, updated);
@@ -444,6 +448,7 @@ test('the service model dialog shows Save only for a changed selection', async (
 
   await select(selection, key);
   await click(button(editor, '保存'));
+  await faded();
   assertNoButton(editor, '保存');
   assert.equal((await library.getServiceModels()).logic, key);
   await click(logicEntry);

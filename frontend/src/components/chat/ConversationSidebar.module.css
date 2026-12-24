@@ -55,7 +55,7 @@
 
 .segment {
   display: flex;
-  flex: 1;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -77,27 +77,22 @@
   color: var(--text);
 }
 
-.utilityRow {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-}
-
-.utilityRow .iconButton {
-  width: 100%;
-}
-
-.utilityRow .iconButton[aria-current="page"],
-.utilityRow .iconButton[aria-expanded="true"] {
-  background: var(--bg-active);
-  color: var(--text);
-}
-
-.learningShortcuts {
+/* 主入口：一行一个，图标加文字，与下方列表左对齐 */
+.navList {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin-top: 2px;
+  margin-top: 4px;
+}
+
+.navList .navRow {
+  gap: 10px;
+  height: 32px;
+  color: var(--text);
+}
+
+.navList .navRow > svg {
+  color: var(--text-secondary);
 }
 
 .navRow {
@@ -159,6 +154,7 @@
   color: var(--text-tertiary);
   font-size: var(--text-sm);
   text-align: left;
+  animation: sidebar-list-in var(--t-hover) var(--ease-out);
 }
 
 .searchField > svg {
@@ -307,7 +303,7 @@
   padding: 0 8px 0 16px;
   background: var(--bg-sidebar);
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 400;
   letter-spacing: normal;
 }
@@ -376,7 +372,7 @@
 
 .relativeTime {
   color: var(--text-tertiary);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 
@@ -450,7 +446,7 @@
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover);
   transform-origin: top right;
-  animation: sidebar-pop 170ms var(--ease-out);
+  animation: sidebar-pop var(--t-hover) var(--ease-out);
 }
 
 @keyframes sidebar-pop {
@@ -567,7 +563,7 @@
   width: 100%;
   min-width: 0;
   height: 32px;
-  padding: 0 8px;
+  padding: 0 8px 0 28px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: var(--text-sm);
@@ -584,15 +580,34 @@
   color: var(--text);
 }
 
-.spaceChevron {
-  flex-shrink: 0;
+/* 展开支线的箭头叠在行首，整行其余部分点了直接进入空间 */
+.spaceRow {
+  position: relative;
+}
+
+.spaceToggle {
+  position: absolute;
+  z-index: 1;
+  top: 4px;
+  left: 2px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
   color: var(--text-tertiary);
+}
+
+.spaceToggle:hover {
+  background: var(--bg-active);
+  color: var(--text);
 }
 
 .spaceRow > .spaceEntries {
   margin: 2px 0 4px 18px;
   padding-inline-start: 6px;
   border-inline-start: 1px solid var(--border);
+  animation: sidebar-list-in var(--t-hover) var(--ease-out);
 }
 
 .spaceEntries .navRow {
@@ -811,7 +826,7 @@
   border-radius: 6px;
   background: var(--accent-soft-strong);
   color: var(--accent-text);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   overflow: hidden;
 }

@@ -38,15 +38,21 @@
   2. 同时最多一个 `in_progress`；多出的改为 `pending`。
   3. AI 不能把已 `done` 的步骤改回未完成（保持 `done`，在返回里提示）。
   4. `awaiting_learner → done` 只允许在学习者于该步进入等待之后已经发过新消息的轮次（服务端记录进入等待时的消息序号）；否则保持 `awaiting_learner`。
-  5. `thread_id` 必须是当前学生在同一学习空间里的支线，否则丢弃该字段。
+  5. `thread_id` 必须是当前学生在同一学习空间里的支线，否则丢弃该字段；已有步骤没带该字段时沿用原来的支线。
+- **主线和支线共用一份计划**：支线对应主线计划里的某一步（该步 `thread_id` 是这条支线）时，支线不再另存计划，读取、`update_plan` 和用户操作都落在主线那份上，返回的 `conversation_id` 是主线的 id。支线的 `update_plan` 只更新进度：
+  - 没提到的步骤原样保留；不能新增、改名，也不能动别的支线负责的步骤（写进被拒绝的说明）。
+  - 可以领走主线里还没分配的步骤继续学，领走后该步的 `thread_id` 就是这条支线。
+  - 支线里不进入 `awaiting_learner`，按 `in_progress` 处理；每条支线最多一个 `in_progress`。小测的 `planStepId` 可以填本支线正在学的那步，答对即 `done`。
+  - 用户跳过的步骤不会因为支线重发清单或支线解决而变成 `done`。
+  - 没有对应步骤的支线（例如用户自己开的）仍有自己的计划。
 - 返回给模型：归一化后的计划 JSON（含每步 id），以及被拒绝的改动说明。
 - 旧的 `plan_steps` 不再提供给模型；历史消息里的 `plan_steps` 调用前端不再渲染整张卡片。
 
 ## 4. 每轮上下文
 
-`turn_context.learning_plan`：当前计划的精简版 `{steps: [{id, title, status, note}], progress: "2/3"}`；无计划时不出现。若用户自上一轮以来在界面上操作过计划，附加 `turn_context.plan_user_events`（如 `["用户跳过了「对比数组模拟」", "用户新增了步骤「再做一道变式题」"]`），注入一次后清空。
+`turn_context.learning_plan`：当前计划的精简版 `{steps: [{id, title, status, note}], progress: "2/3"}`；无计划时不出现。支线用的是主线计划时带 `from_main`（一句给模型看的说明），由本支线负责的步骤带 `here: true`；这时不附加 `plan_user_events`，留给主线。若用户自上一轮以来在界面上操作过计划，附加 `turn_context.plan_user_events`（如 `["用户跳过了「对比数组模拟」", "用户新增了步骤「再做一道变式题」"]`），注入一次后清空。
 
-提示词约定（写入 common prompt，删除各 Skill 中「预填 completed/in_progress」的示例）：多步讲解或练习开始时用 `update_plan` 列出 2~5 步；每轮开头对照计划，把要做的那步设为 `in_progress`；一步讲完立即更新，不等回复结束；需要学习者作答时把该步设为 `awaiting_learner` 并在 note 写清问题，然后停下等待；学习者答对后再标 `done`；计划过时就整体改写。
+提示词约定（写入 common prompt，删除各 Skill 中「预填 completed/in_progress」的示例）：多步讲解或练习开始时用 `update_plan` 列出 2~5 步；每轮开头对照计划，把要做的那步设为 `in_progress`；勾选跟着学习者走：刚讲完的先留在 `in_progress`，学习者说懂了、继续、跳过，或没说没懂就往下问，再标 `done` 并开始下一步；只在缺信息、要做决定或学习者要自测时设 `awaiting_learner` 并在 note 写清所等；只问一个点不列计划。
 
 ## 5. 回复后兜底推进
 
@@ -56,7 +62,7 @@
 
 - SSE 新增事件 `plan`，数据为完整 Plan 对象：工具执行后、兜底推进后各推送一次。
 - 计划变更时，在**本轮助手消息**的 meta 写入 `plan_changes: [{"step_id", "title", "from", "to"}]`，消息接口返回 `plan_changes` 字段（前端时间线标记用）。
-- 支线同步：带 `thread_id` 的步骤，在该支线被标记为已解决时自动变为 `done`（推送到主线的下一次 `plan` 事件或接口读取时可见）。
+- 支线同步：带 `thread_id` 的步骤，在该支线被标记为已解决时自动变为 `done`；学习者在支线里学完一步时则当场更新，`plan` 事件从支线这一轮推送，`conversation_id` 是主线（支线解决的情况推送到主线的下一次 `plan` 事件或接口读取时可见）。
 
 ## 7. REST 接口
 
@@ -75,3 +81,5 @@
 - 数据层：`frontend/src/lib/chat/plan.ts`（类型、映射、`planApi`、事件常量），两个会话只读，改动写进汇报。
 - `useChat` 收到 SSE `plan` 事件后派发 `window` 事件 `PLAN_EVENT = "knowgap:plan"`，`detail: { conversationId, plan }`（plan 已映射为前端类型）；计划条组件自己按 conversationId 订阅并在挂载时调用 `planApi.get`。
 - 计划条 `PlanBar` 挂在 `Composer` 输入框上方（Composer 已有 conversationId），因此首页对话、学习空间主线、支线都自动拥有。
+- 清单默认展开；支线里共用主线计划时、以及窗口太小时默认收成一行；用户自己开合过就记住（localStorage）。点圆圈勾选或取消。
+- `plan` 的 `ownerId` 是计划所属的对话。计划条除本对话的事件外，也接收同一份计划从另一边发来的事件，仍按 `version` 丢弃旧的。

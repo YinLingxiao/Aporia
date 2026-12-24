@@ -120,6 +120,8 @@ def run(name: str, arguments: dict, ctx) -> str:
     store, student = ctx.store, ctx.student_id
     subject = store.conversation_subject(ctx.conversation_id)
     subject_id = subject.id if subject else None
+    # Review tasks stay inside their own space, except for the assistant, which looks across all of them.
+    every_space = getattr(ctx, "allow_learning_overview", False)
     agenda.ensure(store)
     try:
         with store.connection() as db:
@@ -129,7 +131,7 @@ def run(name: str, arguments: dict, ctx) -> str:
                 days = days if isinstance(days, int) and 1 <= days <= 60 else 7
                 horizon = (date.today() + timedelta(days=days)).isoformat()
                 items = [_brief(task) for task in agenda.tasks(db, student, "open")
-                         if (task["source"] != agenda.KNOWLEDGE_REVIEW_SOURCE or task["subject_id"] == subject_id)
+                         if (every_space or task["source"] != agenda.KNOWLEDGE_REVIEW_SOURCE or task["subject_id"] == subject_id)
                          and (not task["scheduled_date"] or task["scheduled_date"] <= horizon)]
                 return json.dumps({"today": date.today().isoformat(), "tasks": items[:60]}, ensure_ascii=False)
 
@@ -167,7 +169,8 @@ def run(name: str, arguments: dict, ctx) -> str:
             if name == UPDATE_TOOL:
                 task_id = str(arguments.get("task_id") or "")
                 task = agenda.owned(db, student, task_id)
-                if task["source"] == agenda.KNOWLEDGE_REVIEW_SOURCE and task["subject_id"] != subject_id:
+                if (not every_space and task["source"] == agenda.KNOWLEDGE_REVIEW_SOURCE
+                        and task["subject_id"] != subject_id):
                     raise ToolError("任务不存在")
                 changes = {key: value for key, value in arguments.items() if key != "task_id"}
                 start = changes.get("scheduled_start_at")

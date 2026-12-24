@@ -17,7 +17,7 @@ test('the button sits in the sidebar header and on every page when the sidebar i
   const sidebar = read('components/chat/ConversationSidebar.tsx');
   const brand = sidebar.slice(sidebar.indexOf('className={styles.brand}'), sidebar.indexOf('</header>', sidebar.indexOf('className={styles.brand}')));
   assert.match(brand, /<UpdateIndicator busy=/);
-  assert.equal((read('components/chat/ChatApp.tsx').match(/!sidebarOpen && <UpdateIndicator/g) || []).length, 2);
+  assert.equal((read('components/chat/ChatApp.tsx').match(/!sidebarOpen && <UpdateIndicator/g) || []).length, 3);
   assert.match(read('components/chat/SubjectPage.tsx'), /!sidebarOpen && <UpdateIndicator/);
 });
 

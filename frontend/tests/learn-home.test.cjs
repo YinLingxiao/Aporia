@@ -69,6 +69,7 @@ async function setup(t, { lang = "zh", spaces = subjects, savedView, savedMode, 
   const newChat = t.mock.fn(() => setActiveId(null));
   const dependencies = {
     "@/components/LanguageProvider": { useI18n: () => i18n },
+    "@/hooks/useSkillWrites": { useSkillWrites: noop },
     "@/hooks/useChat": {
       useChat: () => {
         const [activeId, set] = React.useState("previous");
@@ -145,19 +146,25 @@ test("learning home restores its mode and sends the requested window and local o
   assert.equal(app.request.mock.callCount(), 1);
   const [base, url, options] = app.request.mock.calls[0].arguments;
   assert.equal(base, root);
-  assert.equal(url, `/api/learning/activity?days=182&tz_offset=${now.getTimezoneOffset()}`);
+  assert.equal(url, `/api/learning/activity?days=371&tz_offset=${now.getTimezoneOffset()}`);
   assert.equal(options.cache, "no-store");
   assert.equal(app.attr("dateTime", "2026-11-28").getAttribute("title"), "Nov 28 · 12 messages");
 });
 
-test("the heatmap lays out 26 calendar weeks with intensity levels and an outlined today", async (t) => {
+test("the heatmap lays out the past year by week with intensity levels and an outlined today", async (t) => {
   const app = await setup(t, { savedView: { type: "learn" } });
   const cells = app.tags("TIME");
-  assert.equal(cells.length, 182);
-  assert.equal(cells[0].getAttribute("dateTime"), "2026-06-01");
-  assert.equal(cells[175].getAttribute("dateTime"), "2026-11-23");
-  assert.equal(cells.at(-1).getAttribute("dateTime"), "2026-11-29");
-  for (const [day, level] of [[20, 0], [21, 1], [22, 1], [23, 2], [24, 2], [25, 3], [26, 3], [27, 4], [28, 4], [29, 0]]) {
+  const weeks = app.tags("DIV").filter((node) => node.getAttribute("class")?.split(" ").includes("week"));
+  assert.equal(weeks.length, 53);
+  assert.equal(cells[0].getAttribute("dateTime"), "2025-11-24");
+  assert.equal(weeks.at(-1).childNodes[0].getAttribute("dateTime"), "2026-11-23");
+  assert.equal(cells.at(-1).getAttribute("dateTime"), "2026-11-28", "days still to come are not drawn");
+  assert.equal(cells.length, 370);
+  const months = app.tags("SPAN").filter((node) => node.getAttribute("class") === "month").map((node) => node.textContent);
+  assert.deepEqual(months, ["12月", "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月"]);
+  const shown = (name) => weeks.filter((node) => !node.getAttribute("class").split(" ").includes(name)).length;
+  assert.deepEqual([shown("older1"), shown("older2")], [36, 22], "narrow windows keep the latest weeks");
+  for (const [day, level] of [[20, 0], [21, 1], [22, 1], [23, 2], [24, 2], [25, 3], [26, 3], [27, 4], [28, 4]]) {
     const cell = app.attr("dateTime", `2026-11-${day}`);
     assert.ok(cell.getAttribute("class").split(" ").includes(`level${level}`));
   }
@@ -170,7 +177,7 @@ test("the heatmap lays out 26 calendar weeks with intensity levels and an outlin
 test("the four statistics use the activity window, all-time total, and space progress", async (t) => {
   const app = await setup(t, { savedView: { type: "learn" } });
   assert.deepEqual(app.tags("DT").map((node) => node.textContent),
-    ["学习空间", "活跃天数（近 182 天）", "累计学习消息", "已掌握知识点"]);
+    ["学习空间", "活跃天数（近一年）", "累计学习消息", "已掌握知识点"]);
   assert.deepEqual(app.tags("DD").map((node) => node.textContent), ["5", "9", "1,234", "11"]);
 });
 

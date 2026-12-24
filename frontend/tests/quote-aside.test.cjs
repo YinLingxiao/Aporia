@@ -360,10 +360,10 @@ test("one aside fits the viewport and honors application and system reduced moti
   assert.equal(h.aside[0].signal.aborted, true);
   assert.equal(all(document.body, (node) => node.getAttribute("role") === "dialog").length, 1);
   assert.notEqual(dialog(), old);
-  document.documentElement.setAttribute("data-motion", "reduced");
+  document.documentElement.dataset = { motion: "reduced" };
   await h.click(byLabel(dialog(), "关闭"));
   assert.equal(dialog(), undefined);
-  document.documentElement.removeAttribute("data-motion");
+  document.documentElement.dataset = {};
   window.matchMedia = () => ({ matches: true });
   await h.select();
   await h.click(button(document.body, "小窗提问"));

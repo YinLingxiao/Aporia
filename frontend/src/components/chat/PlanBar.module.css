@@ -207,6 +207,12 @@
   place-items: center;
   width: 16px;
   height: 20px;
+  border-radius: 50%;
+}
+
+.iconSlot:hover .icoPending,
+.iconSlot:hover .icoActive {
+  background: var(--accent-soft-strong);
 }
 
 .ico {
@@ -219,11 +225,16 @@
 }
 
 .icoPending {
-  border: 1.5px solid var(--text-tertiary);
+  border: 1.5px dashed var(--text-tertiary);
 }
 
 .icoActive {
-  border: 1.5px solid var(--border-strong);
+  border: 1.5px solid var(--accent);
+}
+
+/* 只有 AI 正在回复时才转；等用户往下学时静止 */
+.icoBusy {
+  border-color: var(--border-strong);
   border-top-color: var(--accent);
   border-right-color: var(--accent);
   animation: global(kg-spin) 900ms linear infinite;
@@ -255,9 +266,14 @@
 }
 
 .title {
-  color: var(--text);
+  color: var(--text-secondary);
   overflow-wrap: anywhere;
   transition: color var(--t-ui) var(--ease-out), opacity var(--t-ui) var(--ease-out);
+}
+
+.titleActive {
+  color: var(--text);
+  font-weight: 500;
 }
 
 .titleDone {
@@ -292,25 +308,23 @@
 
 .actions {
   display: flex;
-  flex-wrap: wrap;
+  position: absolute;
+  top: -1px;
+  right: 0;
   gap: 4px;
-  max-height: 0;
-  overflow: hidden;
   opacity: 0;
-  transition: max-height var(--t-ui) var(--ease-out), opacity var(--t-hover) var(--ease-out), margin var(--t-ui) var(--ease-out);
+  transition: opacity var(--t-hover) var(--ease-out);
 }
 
 .row:hover .actions,
 .row:focus-within .actions {
-  max-height: 32px;
-  margin-top: 4px;
   opacity: 1;
 }
 
 /* 触屏没有悬停：始终显示操作 */
 @media (hover: none) {
   .actions {
-    max-height: 32px;
+    position: static;
     margin-top: 4px;
     opacity: 1;
   }
@@ -332,18 +346,6 @@
   border-color: var(--border-strong);
   background: var(--bg-hover);
   color: var(--text);
-}
-
-.actPrimary {
-  border-color: transparent;
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.actPrimary:hover {
-  border-color: transparent;
-  background: var(--accent-soft-strong);
-  color: var(--accent-text);
 }
 
 .actIcon {
@@ -480,7 +482,7 @@
     animation: none;
   }
 
-  .icoActive {
+  .icoBusy {
     animation-duration: 2.4s;
   }
 

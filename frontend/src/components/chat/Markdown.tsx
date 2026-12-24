@@ -21,6 +21,8 @@ import { VisualCard } from "./widgets/VisualCard";
 import { mathRehypePlugins, mathRemarkPlugins } from "./math";
 import type { SourceReference } from "@/lib/types";
 import previewStyles from "../MaterialPreviewPanel.module.css";
+import { cx } from "@/lib/cx";
+import bubbleStyles from "./Bubbles.module.css";
 import styles from "./Markdown.module.css";
 
 export interface CitationPreviewTarget {
@@ -111,7 +113,7 @@ function codeBlock(children: ReactNode, renderWidgets: boolean) {
   const language = /language-([\w+-]+)/.exec(className)?.[1] ?? "";
   const code = textOf(children).replace(/\n$/, "");
   if (renderWidgets && (language === "knowgap-widget" || language === "widget")) {
-    return <div className={styles.widgetSlot}><LearningWidget rawCode={code} /></div>;
+    return <div className={styles.widgetSlot} data-keep-panel><LearningWidget rawCode={code} /></div>;
   }
   if (renderWidgets && language === "knowgap-visual") {
     return <div className={styles.widgetSlot}><VisualCard rawCode={code} /></div>;
@@ -217,8 +219,46 @@ function citationPlugin(sourceMap: ReadonlyMap<string, SourceReference>) {
   };
 }
 
+const WIDGET_LANGUAGE = /^language-(?:knowgap-widget|widget|knowgap-visual)$/;
+
+/**
+ * 聊天气泡：每个自然段一个气泡。标题和它下面的内容、引出列表的那句话和列表，都留在同一个气泡里；
+ * 学习卡片单独成块；分隔线只用来断开气泡，自己不显示。
+ */
+function bubblePlugin() {
+  return (tree: HastNode) => {
+    const bubbles: HastNode[] = [];
+    let current: HastNode | null = null;
+    let afterHeading = false;
+    for (const node of tree.children ?? []) {
+      // 段落之间的换行；原样的 HTML 是 raw 节点，会按文字显示，不能丢
+      if (node.type !== "element" && !node.value?.trim()) continue;
+      const code = node.tagName === "pre" ? node.children?.[0]?.properties?.className : undefined;
+      if (Array.isArray(code) && code.some((name) => WIDGET_LANGUAGE.test(String(name)))) {
+        bubbles.push({ type: "element", tagName: "div", properties: { className: [bubbleStyles.card] }, children: [node] });
+        current = null;
+        continue;
+      }
+      const heading = /^h[1-6]$/.test(node.tagName ?? "");
+      if (node.tagName === "hr") {
+        current = null;
+        continue;
+      }
+      if (!current || heading || ((node.tagName === "p" || node.type !== "element") && !afterHeading)) {
+        current = { type: "element", tagName: "div", properties: { className: [bubbleStyles.bubble] }, children: [] };
+        bubbles.push(current);
+      }
+      current.children!.push(node);
+      afterHeading = heading;
+    }
+    tree.children = bubbles;
+  };
+}
+
 export interface MarkdownProps {
   text: string;
+  /** 按自然段拆成聊天气泡显示 */
+  bubbles?: boolean;
   live?: boolean;
   renderWidgets?: boolean;
   sources?: readonly SourceReference[];
@@ -229,7 +269,7 @@ export interface MarkdownProps {
  * 模型回复的 Markdown（GFM + $…$ / $$…$$ 公式，也认 \(…\) / \[…\]）。不渲染原始 HTML。
  * live：文字还在流式写入。学习卡片据此区分「还没写完」和「写坏了」。
  */
-export const Markdown = memo(function Markdown({ text, live = false, renderWidgets = true, sources, onOpenCitation }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, bubbles = false, live = false, renderWidgets = true, sources, onOpenCitation }: MarkdownProps) {
   const { t } = useI18n();
   const baseComponents = renderWidgets ? components : componentsWithoutWidgets;
   const sourceMap = useMemo(() => {
@@ -254,11 +294,13 @@ export const Markdown = memo(function Markdown({ text, live = false, renderWidge
       );
     },
   }), [baseComponents, onOpenCitation, sourceMap, t]);
-  const activeRehypePlugins = useMemo<Options["rehypePlugins"]>(() => (
-    sources && onOpenCitation ? [...(rehypePlugins ?? []), citationPlugin(sourceMap)] : rehypePlugins
-  ), [onOpenCitation, sourceMap, sources]);
+  const activeRehypePlugins = useMemo<Options["rehypePlugins"]>(() => {
+    const cited = sources && onOpenCitation;
+    if (!cited && !bubbles) return rehypePlugins;
+    return [...(rehypePlugins ?? []), ...(cited ? [citationPlugin(sourceMap)] : []), ...(bubbles ? [bubblePlugin] : [])];
+  }, [bubbles, onOpenCitation, sourceMap, sources]);
   return (
-    <div className={styles.markdown}>
+    <div className={cx(styles.markdown, bubbles && bubbleStyles.stack)}>
       <WidgetLiveContext.Provider value={live}>
         <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={activeRehypePlugins} components={sources && onOpenCitation ? citationComponents : baseComponents}>
           {normalizeMathDelimiters(text)}

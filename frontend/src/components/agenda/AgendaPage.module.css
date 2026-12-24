@@ -42,7 +42,6 @@
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   color: var(--text-tertiary);
-  font-family: var(--font-mono);
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
 }
@@ -129,10 +128,10 @@
 .filter select {
   height: 26px;
   max-width: 150px;
-  padding: 0 6px;
+  padding: 0 24px 0 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
+  background-color: var(--bg-elevated);
   color: var(--text-secondary);
   font-size: var(--text-xs);
 }
@@ -275,8 +274,12 @@
 }
 
 /* 窄窗口：按钮只留图标，筛选框收窄，标题行不再被挤成竖排 */
-@container agendatop (max-width: 640px) {
+/* 614 = 640 减去标题栏左右内边距：左侧导航收起后才在标题栏补这个按钮，免得同时出现两个 */
+@container agendatop (max-width: 614px) {
   .addAction { display: flex; }
+}
+
+@container agendatop (max-width: 640px) {
   .badge {
     display: none;
   }

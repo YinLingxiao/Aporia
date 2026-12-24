@@ -10,6 +10,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import type { ChatController } from "@/hooks/useChat";
 import { useI18n } from "@/components/LanguageProvider";
+import { useDismissablePanel } from "@/hooks/useDismissablePanel";
 import { useSlidingThumb } from "@/hooks/useSlidingThumb";
 import { toApiError } from "@/lib/api/errors";
 import { chatApi } from "@/lib/chat/api";
@@ -41,6 +42,8 @@ import { hasThreadsNeedingAttention, mergeNoticeFor } from "@/lib/chat/threadAle
 import { SpaceIcon } from "./SpaceIcon";
 import { UpdateIndicator } from "../desktop/UpdateIndicator";
 import styles from "./SubjectPage.module.css";
+import { useLeaving } from "@/hooks/useLeaving";
+import { Leave } from "@/components/ui/Leave";
 
 type Panel =
   | { mode: "list" }
@@ -120,7 +123,7 @@ function readPanel(subjectId: string): Panel {
 }
 
 export function SubjectPage({
-  subject, chat, narrow, sidebarOpen, memoriesById, problemsById, subjectNames, userId, onOpenSidebar, onEdit, onDelete,
+  subject, chat, narrow, sidebarOpen, memoriesById, problemsById, subjectNames, userId, onOpenSidebar, onPanelDocked, onEdit, onDelete,
 }: {
   subject: Subject;
   chat: ChatController;
@@ -130,7 +133,10 @@ export function SubjectPage({
   problemsById: Record<string, Problem>;
   subjectNames: Record<string, string>;
   userId: string;
+  /** 这个对话里发现了可以存的做法时，放在对话末尾的一行提示 */
   onOpenSidebar: () => void;
+  /** 右侧面板停靠/收起时告诉外壳，窗口不够宽时由它给三栏腾地方 */
+  onPanelDocked?: (docked: boolean) => void;
   /** 打开空间设置，可指定落在哪个分区。 */
   onEdit: (tab?: SpaceSettingsTab) => void;
   onDelete: (materials?: SpaceMaterialDisposition) => Promise<boolean>;
@@ -501,16 +507,22 @@ export function SubjectPage({
   }])), [threads]);
   const failureFor = (id: string | null) => chat.sendFailure?.conversationId === id ? chat.sendFailure : null;
   const panelVisible = (!narrow && !panelCollapsed) || overlay;
+  const docked = panelVisible && !narrow;
+  useEffect(() => {
+    onPanelDocked?.(docked);
+    return () => onPanelDocked?.(false);
+  }, [docked, onPanelDocked]);
   // 主线和支线不使用 chat.activeId；切换空间、对话或收起支线时不能复用旧引用。
   const citationContext = JSON.stringify([subject.id, mainId, threadId, panelVisible]);
   useEffect(() => { setCitationPreview(null); }, [citationContext]);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setCitationPreview(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  const panelRef = useRef<HTMLElement>(null);
+  const closePanel = () => {
+    setOverlay(false);
+    setPanelCollapsed(true);
+    setPanelExpanded(false);
+  };
+  useDismissablePanel(panelVisible, panelRef, closePanel);
+  const cheatSheetExit = useLeaving(cheatSheet?.subjectId === subject.id && cheatSheet);
   const openCitationPreview = (conversationId: string, request: CitationOpenRequest) => {
     setCitationPreview({ context: citationContext, conversationId, request });
   };
@@ -609,12 +621,13 @@ export function SubjectPage({
           )}
         </header>
 
-        {cheatSheet?.subjectId === subject.id && (
+        {cheatSheetExit.value && (
           <CheatSheet
-            key={`${subject.id}:${cheatSheet.sheet?.generatedAt ?? ""}`}
+            key={`${subject.id}:${cheatSheetExit.value.sheet?.generatedAt ?? ""}`}
+            leaving={cheatSheetExit.leaving}
             subject={subject}
             notes={pages.id === subject.id ? pages.text : ""}
-            initialSheet={cheatSheet.sheet}
+            initialSheet={cheatSheetExit.value.sheet}
             onClose={() => setCheatSheet(null)}
           />
         )}
@@ -757,7 +770,6 @@ export function SubjectPage({
             onDecideTool={(approvalId, allow) => void chat.decideTool(approvalId, allow)}
             onSendText={(text) => chat.sendTo(mainId, text)}
             onOpenCitation={(request) => openCitationPreview(mainId, request)}
-            onOpenWeakPoints={() => showPanel({ mode: "graph" })}
             scrollTarget={scrollTarget}
           />
         ) : (
@@ -797,6 +809,7 @@ export function SubjectPage({
             )}
             {failureFor(mainId) && <p className={styles.error}>{failureFor(mainId)?.error.message}</p>}
             <Composer
+              subjectId={subject.id}
               conversationId={mainId}
               acceptUnscoped
               messages={main?.messages}
@@ -823,8 +836,11 @@ export function SubjectPage({
         )}
       </section>
 
-      {panelVisible && (
-        <aside className={cx(styles.panel, narrow && styles.overlay)}>
+      <Leave mark="right">{panelVisible && (
+        <aside
+          ref={panelRef}
+          className={cx(styles.panel, narrow && styles.overlay, panelExpanded && styles.panelFull)}
+        >
           {/* 右侧面板顶栏：列表态为 Tab 栏，进入具体支线时切换为面包屑顶栏（支线 › 标题） */}
           <header className={styles.panelBar}>
             {panel.mode === "thread" && threadId ? (
@@ -924,11 +940,7 @@ export function SubjectPage({
               <button
                 type="button"
                 className={styles.panelActionBtn}
-                onClick={() => {
-                  setOverlay(false);
-                  setPanelCollapsed(true);
-                  setPanelExpanded(false);
-                }}
+                onClick={closePanel}
                 aria-label={tx("关闭右侧面板")}
                 title={tx("关闭面板")}
               >
@@ -1040,7 +1052,6 @@ export function SubjectPage({
                   onDecideTool={(approvalId, allow) => void chat.decideTool(approvalId, allow)}
                   onSendText={(text) => chat.sendTo(threadId, text)}
                   onOpenCitation={(request) => openCitationPreview(threadId, request)}
-                  onOpenWeakPoints={() => showPanel({ mode: "graph" })}
                 />
               )}
               {activeCitationPreview?.conversationId === threadId && citationPanel}
@@ -1048,6 +1059,7 @@ export function SubjectPage({
                 {failureFor(threadId) && <p className={styles.error}>{failureFor(threadId)?.error.message}</p>}
                 <Composer
                   inputId="thread-composer"
+                  subjectId={subject.id}
                   conversationId={threadId}
                   messages={thread?.messages}
                   value={chat.draftFor(threadId)}
@@ -1079,14 +1091,15 @@ export function SubjectPage({
                   subjects={chat.subjects}
                   notesChars={pages.id === subject.id ? pages.text.trim().length : 0}
                   onOpenNotes={() => setPanel({ mode: "pages" })}
+                  onAttached={() => { setPanelExpanded(false); setOverlay(false); }}
                   onChange={loadSubjects}
                 />
               )}
             </div>
           )}
         </aside>
-      )}
-      {resolveFor && (
+      )}</Leave>
+      <Leave mark="fade">{resolveFor && (
         <div className={styles.backdrop} onMouseDown={() => setResolveFor(null)}>
           <div className={styles.resolve} role="dialog" aria-modal="true" aria-label="合并小结" onMouseDown={(event) => event.stopPropagation()}>
             <h2>合并回主线</h2>
@@ -1116,7 +1129,7 @@ export function SubjectPage({
             </footer>
           </div>
         </div>
-      )}
+      )}</Leave>
     </div>
   );
 }
@@ -1162,15 +1175,15 @@ function StatusRing({ kind }: { kind: RingKind }) {
   );
 }
 
-function shortTime(iso: string, now = Date.now()): string {
+function shortTime(iso: string, tx: ReturnType<typeof useI18n>["tx"], now = Date.now()): string {
   const time = new Date(iso).getTime();
   if (Number.isNaN(time)) return "";
   const minutes = Math.floor(Math.max(0, now - time) / 60_000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1) return tx("刚刚");
+  if (minutes < 60) return tx("{minutes} 分钟前", { minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  return `${Math.floor(hours / 24)} 天前`;
+  if (hours < 24) return tx("{hours} 小时前", { hours });
+  return tx("{days} 天前", { days: Math.floor(hours / 24) });
 }
 
 function ThreadList({
@@ -1185,6 +1198,7 @@ function ThreadList({
   resolvingId: string | null;
   onReopen: (id: string) => void;
 }) {
+  const { tx } = useI18n();
   const workingCount = openThreads.filter((item) => item.executionStatus === "working").length;
   const isEmpty = openThreads.length + doneThreads.length === 0;
 
@@ -1192,18 +1206,18 @@ function ThreadList({
     <div className={styles.listPane}>
       <div className={styles.panelWelcome}>
         <div className={styles.panelWelcomeTop}>
-          <h2>欢迎进入「{subjectName}」</h2>
-          {workingCount > 0 && <span className={styles.slotHint}>{Math.min(2, workingCount)}/2 执行中</span>}
+          <h2>{tx("欢迎进入「{name}」", { name: subjectName })}</h2>
+          {workingCount > 0 && <span className={styles.slotHint}>{tx("{working}/{total} 执行中", { working: Math.min(2, workingCount), total: 2 })}</span>}
         </div>
         <p>
-          当主线开始拆解问题时，Aporia 会在这里追踪每个支线的实时状态：哪些正在执行、哪些等待你回应、哪些已解决。
+          {tx("当主线开始拆解问题时，Aporia 会在这里追踪每个支线的实时状态：哪些正在执行、哪些等待你回应、哪些已解决。")}
         </p>
       </div>
 
       {isEmpty ? (
         <div className={styles.emptyThreadsCenter}>
           <MessagesSquare size={22} strokeWidth={1.5} aria-hidden />
-          <p>开始对话后，你的支线会显示在这里。</p>
+          <p>{tx("开始对话后，你的支线会显示在这里。")}</p>
         </div>
       ) : (
         <>
@@ -1214,7 +1228,7 @@ function ThreadList({
           ].filter((group) => group.items.length > 0).map((group) => (
             <section key={group.label}>
               <p className={styles.group}>
-                <span>{group.label}</span>
+                <span>{tx(group.label)}</span>
                 <span className={styles.groupCount}>{group.items.length}</span>
               </p>
               <ul className={styles.rowList}>{group.items.map((item) => {
@@ -1231,9 +1245,9 @@ function ThreadList({
                       </span>
                       <span className={styles.rowMeta}>
                         <span className={cx(styles.badge, resolved ? styles.badge_done : styles[`badge_${item.executionStatus ?? "idle"}`])}>
-                          {threadStatusLabel(item) ?? "空闲"}
+                          {tx(threadStatusLabel(item) ?? "空闲")}
                         </span>
-                        <span className={styles.rowTime}>{shortTime(item.updatedAt)}</span>
+                        <span className={styles.rowTime}>{shortTime(item.updatedAt, tx)}</span>
                       </span>
                     </button>
                     <div className={styles.rowActions}>
@@ -1243,9 +1257,9 @@ function ThreadList({
                         disabled={running || resolvingId === item.id}
                         aria-busy={resolvingId === item.id || undefined}
                         onClick={() => onResolve(item.id)}
-                        title={running ? "执行中，完成后可归档" : "已解决（合并小结回主线）"}
+                        title={tx(running ? "执行中，完成后可归档" : "已解决（合并小结回主线）")}
                       >
-                        {resolvingId === item.id ? "合并中…" : "归档总结"}
+                        {tx(resolvingId === item.id ? "合并中…" : "归档总结")}
                       </button>
                     </div>
                     {usage[item.id] && <div className={styles.threadUsage}><UsageStats usage={usage[item.id]} align="right" /></div>}
@@ -1256,7 +1270,7 @@ function ThreadList({
           ))}
           {doneThreads.length > 0 && (
             <p className={styles.group}>
-              <span>已解决</span>
+              <span>{tx("已解决")}</span>
               <span className={styles.groupCount}>{doneThreads.length}</span>
             </p>
           )}
@@ -1270,13 +1284,13 @@ function ThreadList({
                     {item.preview && <span className={styles.rowSummary}>{plainText(item.preview)}</span>}
                   </span>
                   <span className={styles.rowMeta}>
-                    <span className={cx(styles.badge, styles.badge_done)}>已解决</span>
-                    <span className={styles.rowTime}>{shortTime(item.updatedAt)}</span>
+                    <span className={cx(styles.badge, styles.badge_done)}>{tx("已解决")}</span>
+                    <span className={styles.rowTime}>{shortTime(item.updatedAt, tx)}</span>
                   </span>
                 </button>
                 <div className={styles.rowActions}>
                   <button type="button" className={styles.rowAction} onClick={() => onReopen(item.id)}>
-                    重新开启
+                    {tx("重新开启")}
                   </button>
                 </div>
                 {usage[item.id] && <div className={styles.threadUsage}><UsageStats usage={usage[item.id]} align="right" /></div>}

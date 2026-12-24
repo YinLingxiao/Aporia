@@ -1,3 +1,4 @@
+import base64
 import io
 
 import pytest
@@ -127,3 +128,34 @@ def test_outline_endpoint_returns_headings_and_is_owner_scoped(tmp_path):
         assert client.get('/api/materials/unknown-id/outline').status_code == 404
         assert client.get(f"/api/materials/{document['id']}/outline",
                           params={'student_id': 'someone-else'}).status_code == 422
+
+
+def test_cover_is_first_pdf_page_or_opening_lines_and_is_owner_scoped(tmp_path):
+    with TestClient(create_app(config(tmp_path))) as client:
+        pdf = client.post('/api/materials', files={'file': ('lecture.pdf', pdf_bytes(), 'application/pdf')}).json()
+        response = client.get(f"/api/materials/{pdf['id']}/cover")
+        assert response.status_code == 200
+        assert 'max-age' in response.headers['cache-control']
+        image = base64.b64decode(response.json()['image'].removeprefix('data:image/jpeg;base64,'))
+        assert image.startswith(b'\xff\xd8')
+        assert len(image) < 100_000
+
+        note = upload(client, '# 第一章\n' + '很长的正文。' * 200, 'notes.md').json()
+        body = client.get(f"/api/materials/{note['id']}/cover").json()
+        assert body['image'] is None
+        assert body['text'].startswith('# 第一章')
+        assert len(body['text']) <= 400
+        assert client.get('/api/materials/unknown-id/cover').status_code == 404
+        assert client.get(f"/api/materials/{note['id']}/cover", params={'student_id': 'someone-else'}).status_code == 422
+
+
+def test_cover_falls_back_to_text_when_the_original_is_gone(tmp_path):
+    app = create_app(config(tmp_path))
+    with TestClient(app) as client:
+        pdf = client.post('/api/materials', files={'file': ('lecture.pdf', pdf_bytes(), 'application/pdf')}).json()
+        for original in tmp_path.rglob('*'):
+            if original.is_file() and pdf['id'] in original.name:
+                original.write_bytes(b'broken')
+        body = client.get(f"/api/materials/{pdf['id']}/cover").json()
+        assert body['image'] is None
+        assert 'Queue follows FIFO.' in body['text']
