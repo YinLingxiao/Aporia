@@ -187,6 +187,15 @@
       FileClose $0
       !insertmacro kgRestoreContext
     ${endif}
+
+    ; 应用弹系统通知时，Electron 会把开始菜单快捷方式改成指向正在运行的那一份程序。运行过免安装版后，
+    ; 升级沿用旧快捷方式，装完打开的还是旧版，于是反复提示更新。这里直接打开刚装好的程序，并把快捷方式指回来。
+    StrCpy $launchLink "$appExe"
+    ${if} ${FileExists} "$newStartMenuLink"
+      CreateShortCut "$newStartMenuLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+      ClearErrors
+      WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
+    ${endif}
   !macroend
 !endif
 
