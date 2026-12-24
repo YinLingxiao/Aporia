@@ -54,10 +54,25 @@ test('Only a manual run can publish, and only the protected release job receives
   const workflow = yaml.load(fs.readFileSync(path.join(__dirname, '../../.github/workflows/desktop-release.yml'), 'utf8'));
   assert.equal(workflow.permissions.contents, 'read');
   assert.equal(workflow.jobs.build.permissions, undefined);
-  assert.equal(workflow.jobs.publish.needs, 'build');
+  assert.deepEqual([...workflow.jobs.publish.needs].sort(), ['backend-tests', 'build']);
+  assert.doesNotMatch(workflow.jobs.publish.if, /always\(|cancelled\(|failure\(/);
   assert.match(workflow.jobs.publish.if, /github\.repository == 'YinLingxiao\/Aporia'/);
   assert.match(workflow.jobs.publish.if, /github\.ref == 'refs\/heads\/main'/);
   assert.match(workflow.jobs.publish.if, /github\.event_name == 'workflow_dispatch'/);
   assert.equal(workflow.jobs.publish.permissions.contents, 'write');
   assert(workflow.jobs.build.steps.some(step => step.run?.includes('smoke-desktop.py')));
+});
+
+test('Backend tests run in complete groups that do not hide each other', () => {
+  const workflow = yaml.load(fs.readFileSync(path.join(__dirname, '../../.github/workflows/desktop-release.yml'), 'utf8'));
+  const job = workflow.jobs['backend-tests'];
+  const { shard } = job.strategy.matrix;
+  const step = job.steps.find(item => item.run?.includes('-m pytest'));
+  assert.equal(job.strategy['fail-fast'], false);
+  assert.equal(job.if, undefined);
+  assert.equal(job['continue-on-error'], undefined);
+  assert.deepEqual(shard, shard.map((_, index) => index + 1));
+  assert.equal(step.env.KNOWGAP_TEST_SHARD, `\${{ matrix.shard }}/${shard.length}`);
+  assert.equal(step.if, undefined);
+  assert.equal(step['continue-on-error'], undefined);
 });

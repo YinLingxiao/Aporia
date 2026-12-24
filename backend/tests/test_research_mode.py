@@ -151,6 +151,26 @@ def output(store, generation):
     return message, [(kind, json.loads(data)) for kind, data in generation.queue.events]
 
 
+async def skip_timeouts(generation, model, fetcher):
+    """Jump the loop clock to each timeout once only blocked work is left, so machine speed does not matter."""
+    loop = asyncio.get_running_loop()
+    real_time, skipped = loop.time, 0.0
+    give_up = real_time() + 30
+    loop.time = lambda: real_time() + skipped
+    answer_expired = False
+    while not generation.task.done():
+        assert real_time() < give_up, "the turn ignored its deadline"
+        fetches = [kind for kind, data in generation.queue.events
+                   if kind in ("tool_start", "tool_end") and json.loads(data)["name"] == "web_fetch"]
+        unfinished = fetches.count("tool_start") - fetches.count("tool_end")
+        if unfinished and unfinished == len(fetcher.running - fetcher.cancelled):
+            skipped += research.PAGE_TIMEOUT
+        elif model.answers and not answer_expired:
+            skipped += research.TURN_TIMEOUT
+            answer_expired = True
+        await asyncio.sleep(0.001)
+
+
 def test_research_flow(tmp_path):
     async def scenario():
         events = []
@@ -313,11 +333,7 @@ def test_research_fetch_replacement_and_attempt_limit(tmp_path, successes):
     asyncio.run(scenario())
 
 
-def test_research_limits_and_deadline(tmp_path, monkeypatch):
-    monkeypatch.setattr(research, "TURN_TIMEOUT", 0.65)
-    monkeypatch.setattr(research, "ANSWER_RESERVE", 0.2)
-    monkeypatch.setattr(research, "PAGE_TIMEOUT", 0.055)
-
+def test_research_limits_and_deadline(tmp_path):
     async def scenario():
         events = []
         model = Model(events, block_answer=True, extract=lambda _: [claim("确定事实")])
@@ -327,7 +343,8 @@ def test_research_limits_and_deadline(tmp_path, monkeypatch):
         service.web_fetcher = Fetcher(events, {urls[0]: "确定事实。" + "长文" * 5000}, blocked=urls[1:])
         try:
             generation = start(store, service, conversation(store))
-            await asyncio.wait_for(generation.task, timeout=2)
+            await skip_timeouts(generation, model, service.web_fetcher)
+            await generation.task
             message, _ = output(store, generation)
             assert message.status == "complete"
             assert service.web_fetcher.cancelled == set(urls[1:])
