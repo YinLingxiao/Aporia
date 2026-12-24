@@ -2,11 +2,12 @@
 
 import asyncio
 import copy
+import ctypes
 import json
 import os
 import subprocess
 import sys
-import time
+from ctypes import wintypes
 from pathlib import Path
 
 import pytest
@@ -173,32 +174,51 @@ def test_session_search_tool_includes_current_conversation(tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell process-tree regression")
 @pytest.mark.parametrize("cancel", [False, True])
 def test_shell_timeout_and_cancel_stop_descendants(tmp_path, cancel):
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    access = 0x00100000 | 0x1000  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    exited, still_running = 0, 0x102
+
     async def scenario():
-        # The child would leave a file if it survives its parent's timeout/cancellation.
-        marker = tmp_path / "child-survived.txt"
-        started = tmp_path / "child-started.txt"
-        child = tmp_path / "child.ps1"
-        # Hosted CI runners can take seconds just to start the nested PowerShell, so the
-        # timeout leaves room for that and the child outlives it either way.
-        child.write_text("Set-Content child-started.txt ready\nStart-Sleep -Seconds 8\nSet-Content child-survived.txt bad\n", encoding="utf-8")
-        command = "& powershell -NoProfile -NonInteractive -File ./child.ps1"
-        task = asyncio.create_task(run_command(tmp_path, {"command": command, "timeout": 6}))
-        if cancel:
-            for _ in range(300):
-                if started.exists():
-                    break
-                await asyncio.sleep(0.03)
-            assert started.exists()
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        else:
-            with pytest.raises(ToolError, match="已终止进程树"):
-                await task
-            assert started.exists()
-        # Wait until a surviving child would have written its marker.
-        await asyncio.sleep(max(0.0, started.stat().st_mtime + 8.5 - time.time()))
-        assert not marker.exists()
+        # The rename makes the PID appear in one step, so it is never read half-written.
+        started = tmp_path / "child-pid.txt"
+        (tmp_path / "child.ps1").write_text(
+            "Set-Content child-pid.tmp $PID\nMove-Item child-pid.tmp child-pid.txt\nStart-Sleep -Seconds 60\n",
+            encoding="utf-8")
+        limit = 120
+        task = asyncio.create_task(run_command(tmp_path, {
+            "command": "& powershell -NoProfile -NonInteractive -File ./child.ps1", "timeout": limit}))
+        # Hosted CI runners can take many seconds just to start the nested PowerShell.
+        while not started.exists():
+            assert not task.done(), "the command ended before its child started"
+            await asyncio.sleep(0.03)
+        child = kernel32.OpenProcess(access, False, int(started.read_text(encoding="utf-8-sig")))
+        assert child
+        try:
+            assert kernel32.WaitForSingleObject(child, 0) == still_running
+            if cancel:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                # Jump the loop clock to the timeout, so machine speed does not matter.
+                loop = asyncio.get_running_loop()
+                real_time = loop.time
+                loop.time = lambda: real_time() + limit
+                with pytest.raises(ToolError, match="已终止进程树"):
+                    await task
+            assert kernel32.WaitForSingleObject(child, 30_000) == exited, "the child outlived its command"
+            # A surviving child holds the output pipe open, so the command returns only after the child ends by itself.
+            code = wintypes.DWORD()
+            assert kernel32.GetExitCodeProcess(child, ctypes.byref(code))
+            assert code.value != 0, "the child finished by itself instead of being stopped"
+        finally:
+            kernel32.CloseHandle(child)
 
     asyncio.run(scenario())
 
