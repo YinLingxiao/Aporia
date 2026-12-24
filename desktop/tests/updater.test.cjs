@@ -250,6 +250,21 @@ test('main integration retains NSIS upgrade data guard and awaits taskkill befor
   assert.match(nsis, /\$\{andIfNot\} \$\{Silent\}/);
 });
 
+test('an update opens the program it just installed and repairs the Start Menu shortcut', () => {
+  // Showing a notification makes Electron point the shortcut at whichever copy is running. Opening
+  // that shortcut after an update started the old copy, which then offered the same update again.
+  const nsis = fs.readFileSync(path.join(__dirname, '../installer.nsh'), 'utf8');
+  const install = nsis.match(/!macro customInstall\r?\n([\s\S]*?)!macroend/)[1];
+  assert.match(install, /StrCpy \$launchLink "\$appExe"/);
+  assert.match(install, /\$\{if\} \$\{FileExists\} "\$newStartMenuLink"\s+CreateShortCut "\$newStartMenuLink" "\$appExe"/);
+  assert.match(install, /WinShell::SetLnkAUMI "\$newStartMenuLink" "\$\{APP_ID\}"/);
+  // The hook only works while electron-builder picks the program to open before running it.
+  const section = fs.readFileSync(path.join(__dirname, '../node_modules/app-builder-lib/templates/nsis/installSection.nsh'), 'utf8');
+  const order = ['StrCpy $launchLink', '!insertmacro customInstall', '!macro doStartApp'].map((text) => section.indexOf(text));
+  assert(order.every((position) => position >= 0));
+  assert.deepEqual(order, [...order].sort((x, y) => x - y));
+});
+
 test('actual main prepareInstall callback cannot destroy tray/quick or install before backend finishes', async () => {
   const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
   const body = main.match(/prepareInstall: async \(\) => \{([\s\S]*?)\n    \},/)[1];
