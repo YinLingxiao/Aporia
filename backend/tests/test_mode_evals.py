@@ -29,6 +29,12 @@ def case(case_id, **fields):
                                     "checks": {}, "rubric": "检查内容", **fields})
 
 
+def failures(rows):
+    """Short enough that pytest prints it in full."""
+    return [f"{row['id']}: error={row['error']} elapsed_ms={row['elapsed_ms']} "
+            f"checks={[check for check in row['checks'] if not check['passed']]}" for row in rows if not row["passed"]]
+
+
 def test_fixed_cases_and_check_schema():
     cases = load_cases("all")
     assert Counter(c.mode for c in cases) == dict.fromkeys(
@@ -138,7 +144,7 @@ def test_planning_routes_and_other_space_cases_record_model_calls(tmp_path, monk
     chat = FakeChat(replies=["先复盘循环队列的判满条件，再重做错题。"] * len(targets))
     output = tmp_path / "space.jsonl"
     rows = asyncio.run(run.run_cases(list(targets.values()), output, chat_model=chat))
-    assert all(row["passed"] for row in rows), rows
+    assert all(row["passed"] for row in rows), "\n".join(failures(rows))
     called_prompts = {next(msg["content"] for msg in reversed(call) if msg["role"] == "user") for call in chat.calls}
     fixed = targets["plan-main-outline-required"]
     assert called_prompts == {target.prompt for target in targets.values() if target != fixed}
@@ -244,7 +250,11 @@ def test_timeout_and_provider_error_do_not_stop_other_cases(tmp_path, monkeypatc
             prompt = next(m["content"] for m in reversed(messages) if m["role"] == "user")
             if prompt == "with-timeout":
                 yield "text", "部分"
-                await asyncio.sleep(60)
+                # Jump the loop clock past the case timeout, so machine speed does not matter.
+                loop, limit = asyncio.get_running_loop(), 120
+                real_time = loop.time
+                loop.time = lambda: real_time() + limit
+                await asyncio.sleep(limit * 10)
             elif prompt == "with-error":
                 raise ProviderError(503, "模拟服务失败")
             else:
@@ -254,8 +264,8 @@ def test_timeout_and_provider_error_do_not_stop_other_cases(tmp_path, monkeypatc
     rows = asyncio.run(run.run_cases([
         case("with-timeout", checks={"forbid_tools": ["agenda_add"]}),
         case("with-error"), case("with-success", checks={"must_include": ["正常"]}),
-    ], tmp_path / "out.jsonl", chat_model=UnreliableChat(), timeout=0.8, concurrency=1))
-    assert [r["passed"] for r in rows] == [False, False, True], rows
+    ], tmp_path / "out.jsonl", chat_model=UnreliableChat(), timeout=120, concurrency=1))
+    assert [r["passed"] for r in rows] == [False, False, True], "\n".join(failures(rows))
     assert all(r["model_called"] is True for r in rows)
     assert not rows[0]["checks"][0]["passed"] and rows[0]["error"]["kind"] == "timeout"
     assert rows[0]["reply"] == "部分"

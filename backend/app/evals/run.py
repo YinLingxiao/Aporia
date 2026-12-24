@@ -27,6 +27,8 @@ RESULTS = BACKEND / "evals" / "results"
 EMPTY_USAGE = {"requests": 0, "reported_requests": 0, "input_tokens": 0,
                "output_tokens": 0, "cached_tokens": None}
 REQUEST_ID = "mode-eval-target"
+# Cases share one event loop, so another case starting up can hold these reads back for several seconds.
+READ_TIMEOUT = 60
 
 
 def _events(body: str):
@@ -154,11 +156,11 @@ async def run_case(case: EvalCase, path: Path, model: ChatModel, model_name: str
                 if url:
                     try:
                         if error and not message:
-                            message = await asyncio.wait_for(_recover_message(client, url, stop=True), timeout=5)
+                            message = await asyncio.wait_for(_recover_message(client, url, stop=True), timeout=READ_TIMEOUT)
                         if research_sources is not None and message.get("id"):
                             store = app.state.chat_service.store
                             research_sources = store.message_meta(message["id"]).get("research_sources", [])
-                        response = await asyncio.wait_for(client.get(f"{url}/usage"), timeout=5)
+                        response = await asyncio.wait_for(client.get(f"{url}/usage"), timeout=READ_TIMEOUT)
                         response.raise_for_status()
                         usage = response.json()
                         model_called = usage["requests"] > 0
