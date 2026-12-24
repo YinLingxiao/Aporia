@@ -4,6 +4,7 @@
  */
 
 import { createContext, useContext } from "react";
+import type { MaterialRef } from "@/lib/chat/attachments";
 
 /** 当前卡片所属会话；MessageList 在外层提供。拿不到时为 null */
 export const WidgetScopeContext = createContext<string | null>(null);
@@ -38,6 +39,22 @@ export interface WidgetSendDetail {
 
 export function askInComposer(conversationId: string | null, prompt: string): void {
   window.dispatchEvent(new CustomEvent<WidgetAskDetail>(WIDGET_ASK_EVENT, { detail: { conversationId, prompt } }));
+}
+
+/** Attach a library material to the input as a file card; whatever the user already typed stays. */
+export const ATTACH_MATERIAL_EVENT = "knowgap:attach-material";
+
+export interface AttachMaterialDetail {
+  conversationId: string | null;
+  material: MaterialRef;
+  handled: boolean;
+}
+
+/** False when no input box took it. */
+export function attachInComposer(conversationId: string | null, material: MaterialRef): boolean {
+  const detail: AttachMaterialDetail = { conversationId, material, handled: false };
+  window.dispatchEvent(new CustomEvent<AttachMaterialDetail>(ATTACH_MATERIAL_EVENT, { detail }));
+  return detail.handled;
 }
 
 /** dispatchEvent runs listeners synchronously, so `handled` is known when it returns. */

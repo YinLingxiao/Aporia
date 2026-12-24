@@ -1,7 +1,7 @@
 "use client";
 
 import { CircleAlert, FileSpreadsheet, FileText, FileType, Loader2, Presentation, X } from "lucide-react";
-import type { AttachmentKind, FileAttachment } from "@/lib/chat/attachments";
+import { kindFromName, type AttachmentKind, type FileAttachment } from "@/lib/chat/attachments";
 import { USER_KEY } from "@/lib/api/auth";
 import { API_BASE_URL } from "@/lib/config";
 import { cx } from "@/lib/cx";
@@ -48,15 +48,7 @@ const KIND_ICON = {
   pdf: FileText, docx: FileType, pptx: Presentation, xlsx: FileSpreadsheet, text: FileText,
 } as const;
 
-/** 消息里的标记只有文件名，按扩展名推断类型；上传中和失败时同理 */
-export function kindFromName(name: string): AttachmentKind {
-  const lower = name.toLowerCase();
-  if (lower.endsWith(".pdf")) return "pdf";
-  if (lower.endsWith(".docx") || lower.endsWith(".doc")) return "docx";
-  if (lower.endsWith(".pptx") || lower.endsWith(".ppt")) return "pptx";
-  if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) return "xlsx";
-  return "text";
-}
+export { kindFromName };
 
 /** 「24 张幻灯片」这类规模信息 */
 export function scaleOf(attachment: Pick<FileAttachment, "units" | "unitLabel">): string {

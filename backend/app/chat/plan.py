@@ -23,6 +23,13 @@ def brief(plan: dict) -> dict | None:
     }
 
 
+SHARED_NOTE = (
+    "这是主线的学习路线，用户在主线和这里看到的是同一份，不要再另列计划。带 here 的步骤由本支线负责："
+    "用户说懂了、学完了或继续，就先用 update_plan 把这步标 done，留的题没答也照样勾；用户要接着学，就把下一步设为 in_progress，直接在这里讲。"
+    "只改进度，不增删、不改名。小测正好检验 here 里正在学的那步时，不必等 awaiting_learner，planStepId 直接填它的 id，答对会自动勾上。"
+)
+
+
 class PlanStore:
     def __init__(self, store):
         self.store = store
@@ -105,7 +112,7 @@ class PlanStore:
             resolution_key = (thread["resolved_at"] or thread["updated_at"]) if thread else None
             if thread and step.get("_thread_resolution") != resolution_key:
                 summary = self.store._summary_message(db, thread["parent_id"], thread["id"])
-                if step["status"] != "done":
+                if step["status"] not in {"done", "skipped"}:
                     step.update(status="done", completed_message_id=summary["id"] if summary else None)
                 step["_thread_resolution"] = resolution_key
                 step.pop("_awaiting_seq", None)
@@ -114,9 +121,22 @@ class PlanStore:
             plan, events, _ = self._load(db, plan["conversation_id"], owner["student_id"])
         return plan, events
 
+    def _home(self, db, conversation_id, student_id):
+        """A thread working on a step of the main plan shares that plan instead of keeping its own."""
+        row = db.execute("SELECT parent_id FROM conversations WHERE id=? AND student_id=? AND kind='thread'",
+                         (conversation_id, student_id)).fetchone()
+        if row is None or not row["parent_id"]:
+            return conversation_id
+        self._ensure(db)
+        main = db.execute("SELECT steps_json FROM conversation_plans WHERE conversation_id=?", (row["parent_id"],)).fetchone()
+        linked = main and any(step.get("thread_id") == conversation_id for step in json.loads(main["steps_json"]))
+        return row["parent_id"] if linked else conversation_id
+
     def read(self, conversation_id, student_id):
+        """The plan shown in this conversation. Its conversation_id is the main line's when it is shared."""
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            conversation_id = self._home(db, conversation_id, student_id)
             plan, events, owner = self._load(db, conversation_id, student_id)
             plan, _ = self._sync_threads(db, plan, events, owner)
             return self._public(plan)
@@ -141,8 +161,19 @@ class PlanStore:
     def context(self, conversation_id, student_id, *, consume=True):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            plan, events, owner = self._load(db, conversation_id, student_id)
+            home = self._home(db, conversation_id, student_id)
+            plan, events, owner = self._load(db, home, student_id)
             plan, events = self._sync_threads(db, plan, events, owner)
+            if home != conversation_id:
+                shared = brief(self._public(plan))
+                mine = {step["id"] for step in plan["steps"] if step.get("thread_id") == conversation_id}
+                if shared:
+                    shared["from_main"] = SHARED_NOTE
+                    for step in shared["steps"]:
+                        if step["id"] in mine:
+                            step["here"] = True
+                # 用户在计划条上的操作留给主线处理
+                return shared, []
             # 唤醒回合（系统事件）只是旁听：读者的用户计划事件留到下一次真实发言，不能被它吞掉。
             if events and consume:
                 db.execute("UPDATE conversation_plans SET plan_user_events='[]' WHERE conversation_id=?",
@@ -163,6 +194,9 @@ class PlanStore:
             raise ValueError("steps 必须包含 1~8 步。")
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            home = self._home(db, conversation_id, student_id)
+            if home != conversation_id:
+                return self._update_from_thread(db, home, conversation_id, student_id, items, message_id)
             old, events, owner = self._load(db, conversation_id, student_id)
             old, events = self._sync_threads(db, old, events, owner)
             research_steps = []
@@ -205,7 +239,7 @@ class PlanStore:
                     active = True
                 step = {**(prior or {}), "id": prior["id"] if prior else new_id("step"),
                         "title": title, "status": status, "note": note,
-                        "thread_id": item.get("thread_id"), "completed_message_id": None,
+                        "thread_id": item.get("thread_id") or (prior or {}).get("thread_id"), "completed_message_id": None,
                         "updated_at": prior["updated_at"] if prior else now()}
                 if step["thread_id"]:
                     valid = db.execute("SELECT id FROM conversations WHERE id=? AND student_id=? AND kind='thread' "
@@ -225,6 +259,48 @@ class PlanStore:
             plan, changes = self._save(db, old, [*research_steps, *steps], events, message_id)
             return {"plan": plan, "rejected_changes": rejected, "plan_changes": changes}
 
+    def _update_from_thread(self, db, main_id, thread_id, student_id, items, message_id):
+        """A thread reports what the learner finished there; the route itself stays under the main line's control."""
+        old, events, owner = self._load(db, main_id, student_id)
+        old, events = self._sync_threads(db, old, events, owner)
+        steps = json.loads(json.dumps(old["steps"]))
+        thread = db.execute("SELECT thread_status, resolved_at, updated_at FROM conversations WHERE id=?", (thread_id,)).fetchone()
+        rejected, wanted = [], []
+        for item in items:
+            if not isinstance(item, dict) or item.get("status") not in STATUSES:
+                raise ValueError("步骤状态无效。")
+            step = next((s for s in steps if not is_research_step(s)
+                         and (s["id"] == item["id"] if item.get("id") else s["title"] == item.get("title"))), None)
+            if step is None:
+                rejected.append(f"{item.get('title') or item.get('id')}：不在主线路线里。支线只更新进度，不增加步骤。")
+            elif step.get("thread_id") not in (None, thread_id):
+                if item["status"] != step["status"]:
+                    rejected.append(f"{step['title']}：由别的支线负责，未改动。")
+            else:
+                wanted.append((step, item["status"]))
+        # 先勾完成的，再开始新的一步，与模型列出的先后无关
+        for step, status in wanted:
+            if step["status"] in {"done", status} or status not in {"done", "skipped"}:
+                continue
+            step.update(status=status, thread_id=step.get("thread_id") or thread_id,
+                        completed_message_id=message_id if status == "done" else None)
+            step.pop("_awaiting_seq", None)
+        for step, status in wanted:
+            if status not in {"in_progress", "awaiting_learner"} or step["status"] == "in_progress":
+                continue
+            if step["status"] == "done":
+                rejected.append(f"{step['title']}：AI 不能回退 done。")
+            elif any(s["status"] == "in_progress" and s.get("thread_id") == thread_id for s in steps):
+                rejected.append(f"{step['title']}：同时最多一个 in_progress，已保持原状。")
+            else:
+                step.update(status="in_progress", thread_id=thread_id)
+                if thread["thread_status"] == "resolved":
+                    # 支线早已标记解决又接着学：那次解决不能把刚开始的这一步也勾上
+                    step["_thread_resolution"] = thread["resolved_at"] or thread["updated_at"]
+                step.pop("_awaiting_seq", None)
+        plan, changes = self._save(db, old, steps, events, message_id)
+        return {"plan": plan, "rejected_changes": rejected, "plan_changes": changes}
+
     @staticmethod
     def _user_seq(db, conversation_id, message_id):
         if message_id:
@@ -241,6 +317,7 @@ class PlanStore:
     def user_action(self, conversation_id, student_id, action, step_id=None, title=None, status=None):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            conversation_id = self._home(db, conversation_id, student_id)
             old, events, owner = self._load(db, conversation_id, student_id)
             old, events = self._sync_threads(db, old, events, owner)
             steps = json.loads(json.dumps(old["steps"]))
@@ -277,8 +354,11 @@ class PlanStore:
     def apply_analysis(self, conversation_id, student_id, updates, message_id, user_message_id):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            old, events, owner = self._load(db, conversation_id, student_id)
+            home = self._home(db, conversation_id, student_id)
+            old, events, owner = self._load(db, home, student_id)
             old, events = self._sync_threads(db, old, events, owner)
+            if home != conversation_id:
+                return self._public(old), []  # 主线在等的回答不由支线代答
             seq = self._user_seq(db, conversation_id, user_message_id)
             steps = json.loads(json.dumps(old["steps"]))
             ids = {u["id"] for u in updates if u.get("status") == "done"}
@@ -288,12 +368,27 @@ class PlanStore:
                     step.pop("_awaiting_seq", None)
             return self._save(db, old, steps, events, message_id)
 
+    @staticmethod
+    def _quiz_can_finish(step, home, conversation_id):
+        if home == conversation_id:
+            return step["status"] == "awaiting_learner"
+        return step.get("thread_id") == conversation_id and step["status"] in {"in_progress", "awaiting_learner"}
+
+    def quiz_step_ids(self, db, conversation_id) -> set[str]:
+        """Steps a correct quiz answer in this conversation may finish."""
+        self._ensure(db)
+        owner = db.execute("SELECT student_id FROM conversations WHERE id=?", (conversation_id,)).fetchone()
+        home = self._home(db, conversation_id, owner["student_id"]) if owner else conversation_id
+        row = db.execute("SELECT steps_json FROM conversation_plans WHERE conversation_id=?", (home,)).fetchone()
+        return {step["id"] for step in json.loads(row["steps_json"]) if self._quiz_can_finish(step, home, conversation_id)} if row else set()
+
     def complete_awaiting_step(self, db, conversation_id, student_id, step_id, message_id=None):
-        """学习者在卡片里独立答对：在调用方的事务内把 awaiting_learner 的步骤标 done，返回 {id, title} 或 None。"""
-        old, events, owner = self._load(db, conversation_id, student_id)
+        """学习者在卡片里独立答对：在调用方的事务内把所检验的步骤标 done，返回 {id, title} 或 None。"""
+        home = self._home(db, conversation_id, student_id)
+        old, events, owner = self._load(db, home, student_id)
         old, events = self._sync_threads(db, old, events, owner)
         steps = json.loads(json.dumps(old["steps"]))
-        step = next((s for s in steps if s["id"] == step_id and s["status"] == "awaiting_learner"), None)
+        step = next((s for s in steps if s["id"] == step_id and self._quiz_can_finish(s, home, conversation_id)), None)
         if step is None:
             return None
         step.update(status="done", completed_message_id=message_id)

@@ -1,5 +1,6 @@
 "use client";
 
+import "@/lib/selectEscape";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   LANGUAGE_STORAGE_KEY,

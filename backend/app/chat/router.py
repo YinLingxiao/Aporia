@@ -14,9 +14,11 @@ from pydantic import BaseModel, Field
 
 from app.agents.llm import ProviderError
 from app.chat.schemas import (
-    AskAside, ConfirmProposal, Conversation, ConversationSummary, CreateConversation, LearnerMemory, Resolution, ResolveThread, SendMessage,
-    StartExercise, UpdateConversation, UpdateMemory, MessageText, ReviewDecision, ReviewProposal, RouteDecision,
+    AskAside, ConfirmProposal, Conversation, ConversationSummary, CreateConversation, LearnerMemory, Resolution, ResolveThread,
+    ScheduleStudySuggestion, SendMessage, StartExercise, StudySuggestion, UpdateConversation, UpdateMemory, MessageText,
+    ReviewDecision, ReviewProposal, RouteDecision,
 )
+from app.agent_tools.study import schedule_study_suggestion as schedule_suggestion
 from app.models.model_library_schemas import ConversationModelUpdate
 from app.chat.plan import PlanStore
 from app.chat.service import ChatService
@@ -25,6 +27,7 @@ from app.chat.store import UNSET, ChatStore, is_system_event_row
 from app.code_sandbox.router import require_local as require_local_sandbox
 from app.auth.deps import current_student
 from app.memory import markdown_io
+from app.memory.store import now
 from app.learner.review_store import decide_proposal
 from app.learner.route import decide_route
 from app.services.problems import PROBLEMS
@@ -33,6 +36,12 @@ SUGGEST_MIN_CHARS, SUGGEST_MAX_CHARS, SUGGEST_CACHE_LIMIT = 12, 80, 256
 SUGGEST_AWAITING_QUESTION = "我还在思考这个问题，先别直接给答案，能给我一个切入点或小提示吗？"
 SUGGEST_AWAITING_QUIZ = "这道题我还在想，先别告诉我答案，可以给我一个排查思路的小提示吗？"
 SUGGEST_AWAITING_CODE = "这段代码我先自己试着写，如果卡住了，可以给我一个小提示但先别给完整答案吗？"
+# 建议跟着对话的语言走：回复里没有汉字就用英文版
+_SUGGEST_AWAITING_EN = {
+    SUGGEST_AWAITING_QUESTION: "I'm still thinking about this. Don't give me the answer yet, but could I have a small hint?",
+    SUGGEST_AWAITING_QUIZ: "I'm still working on this question. Don't tell me the answer, but could you hint at how to approach it?",
+    SUGGEST_AWAITING_CODE: "Let me try writing this myself first. If I get stuck, could you give me a hint instead of the full answer?",
+}
 _AWAITING_WIDGET_TYPES = frozenset({"micro_quiz", "code_playground"})
 _WIDGET_BLOCK_RE = re.compile(
     r"(?m)^[ \t]*(?:```|~~~)(?:knowgap-widget|widget)[^\n]*\n([\s\S]*?)(?:^[ \t]*(?:```|~~~)[ \t]*$|\Z)"
@@ -106,7 +115,8 @@ def _awaiting_learner_suggestion(store: ChatStore, conversation_id: str, student
         plan = PlanStore(store).read(conversation_id, student_id)
     except LookupError:
         return None
-    if any(step.get("status") == "awaiting_learner" for step in plan.get("steps", [])):
+    if plan["conversation_id"] == conversation_id and any(
+            step.get("status") == "awaiting_learner" for step in plan.get("steps", [])):
         return SUGGEST_AWAITING_QUESTION
     return None
 
@@ -180,6 +190,7 @@ class CreateCustomSkillBody(BaseModel):
     trigger_keywords: str = ""
     description: str = ""
     content: str
+    subject_id: str | None = None
 
 
 class PatchCustomSkillBody(BaseModel):
@@ -189,6 +200,7 @@ class PatchCustomSkillBody(BaseModel):
     trigger_keywords: str | None = None
     description: str | None = None
     content: str | None = None
+    subject_id: str | None = None  # null（显式传入）表示改成通用
 
 
 class UndoCustomSkillBody(BaseModel):
@@ -232,6 +244,11 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
     def stream(body) -> StreamingResponse:
         return StreamingResponse(body, media_type="text/event-stream", headers=STREAM_HEADERS)
 
+    @router.get("/assistant", response_model=Conversation)
+    def get_assistant():
+        conversation_id = store.get_or_create_assistant(current_student())
+        return require(conversation_id)
+
     @router.get("/conversations", response_model=list[ConversationSummary])
     def list_conversations(subject_id: str | None = None):
         items = store.list_conversations(current_student(), subject_id)
@@ -262,7 +279,9 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
     @router.get("/conversations/{conversation_id}/suggest-reply")
     async def suggest_reply(conversation_id: str):
         conv = require(conversation_id)
-        if conv.generating:
+        # 助理和首次访谈问的是学习者自己的情况，替他们猜答案或按做题来提示都不合适
+        if (conv.generating or conv.kind == "assistant"
+                or store.is_active_onboarding_conversation(current_student(), conversation_id)):
             return {"suggestion": "", "message_id": None}
         if hasattr(service.settings, "_raw"):
             sm = service.settings._raw().get("service_models")
@@ -279,6 +298,8 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
         # 正在等学习者作答时直接返回不含答案的提示建议，避免模型替学习者作答
         awaiting = _awaiting_learner_suggestion(store, conversation_id, current_student(), last_msg["content"] or "")
         if awaiting is not None:
+            if not re.search(r"[\u4e00-\u9fff]", last_msg["content"] or ""):
+                awaiting = _SUGGEST_AWAITING_EN[awaiting]
             return {"suggestion": awaiting, "message_id": last_msg["id"]}
         cache_key = (conversation_id, last_msg["id"])
         if cache_key in _suggest_cache:
@@ -295,7 +316,8 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
             "1. 必须用第一人称口吻（如『那就按你说的…』『好，我们先从…开始，结合具体例子讲讲…』『我理解核心是…，那如果遇到…情况呢？』）。\n"
             "2. 紧扣 assistant 最后一段提出的问题、分支建议或下一步行动，不要空泛客套。\n"
             "3. 不得给出 assistant 所提问题的答案、结论或推导。\n"
-            "4. 只输出这一句预测文本本身，不要加引号、不要加任何前缀或解释。\n\n"
+            "4. 只输出这一句预测文本本身，不要加引号、不要加任何前缀或解释。\n"
+            "5. 使用 assistant 最后一轮回复所用的语言。\n\n"
             + "\n\n".join(snippet_turns)
         )
         try:
@@ -444,7 +466,7 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
 
     @router.delete("/conversations/{conversation_id}", status_code=204)
     async def delete_conversation(conversation_id: str):
-        if store.role_context(conversation_id)["role"] != "main":
+        if store.role_context(conversation_id)["role"] not in ("main", "assistant"):
             service.stop(conversation_id)
         try:
             deleted = store.delete_conversation(conversation_id, current_student())
@@ -575,6 +597,18 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
     @router.post("/conversations/{conversation_id}/messages/{message_id}/review-proposal", response_model=ReviewProposal)
     async def decide_review_proposal(conversation_id: str, message_id: str, body: ReviewDecision):
         return decide_proposal(store, current_student(), conversation_id, message_id, body.selected_knowledge_ids)
+
+    @router.post(
+        "/conversations/{conversation_id}/messages/{message_id}/study-suggestions/{suggestion_id}/schedule",
+        response_model=list[StudySuggestion],
+    )
+    def schedule_study_suggestion(
+        conversation_id: str, message_id: str, suggestion_id: str, body: ScheduleStudySuggestion,
+    ):
+        student_id = current_student()
+        schedule_suggestion(store, student_id, conversation_id, message_id, suggestion_id, body.scheduled_date)
+        # Read back through the store so tasks deleted since then do not reappear as scheduled.
+        return store.message(message_id, student_id).study_suggestions
 
     @router.post("/conversations/{conversation_id}/messages/{message_id}/route-draft")
     def decide_route_draft(conversation_id: str, message_id: str, body: RouteDecision):
@@ -730,6 +764,7 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
                 trigger_keywords=body.trigger_keywords,
                 description=body.description,
                 content=body.content,
+                subject_id=body.subject_id,
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -765,7 +800,10 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
     @router.patch("/skills/{skill_id}")
     def patch_skill(skill_id: str, body: PatchCustomSkillBody):
         try:
-            updated = store.update_custom_skill(current_student(), skill_id, **body.model_dump(exclude_none=True))
+            changes = body.model_dump(exclude_none=True, exclude={"subject_id"})
+            if "subject_id" in body.model_fields_set:
+                changes["subject_id"] = body.subject_id
+            updated = store.update_custom_skill(current_student(), skill_id, **changes)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         if updated is None:
@@ -793,7 +831,7 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
         except user_skills.WriteConflict as exc:
             raise HTTPException(409, str(exc)) from None
         if updated is None:
-            raise HTTPException(404, "技能写入记录不存在或已删除。")
+            raise HTTPException(404, "这条做法已经删除了。")
         return updated
 
     @router.delete("/skills/{skill_id}", status_code=204)
@@ -801,6 +839,12 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
         if not store.delete_custom_skill(current_student(), skill_id):
             raise HTTPException(404, "自定义 Skill 不存在或已删除。")
         return Response(status_code=204)
+
+    @router.get("/skill-writes")
+    def list_skill_writes(after: str | None = Query(default=None, max_length=40)):
+        """What the AI learned after the cursor. The first call only returns where to start."""
+        writes = store.skill_writes(current_student(), after) if after else []
+        return {"writes": writes, "cursor": writes[-1]["created_at"] if writes else after or now()}
 
     @router.get("/workspace/tree")
     def workspace_tree():
@@ -870,7 +914,11 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
 
     @router.delete("/agent-memory/{note_id}", status_code=204)
     def delete_agent_memory(note_id: str):
-        if not store.revoke_agent_memory(current_student(), note_id):
+        try:
+            removed = store.revoke_agent_memory(current_student(), note_id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if not removed:
             raise HTTPException(404, "记忆条目不存在")
         return Response(status_code=204)
 

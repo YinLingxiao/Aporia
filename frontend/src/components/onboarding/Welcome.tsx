@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ChangeEvent, type FormEvent } from "react";
 import { ArrowLeft, ArrowRight, Camera, Check, PlugZap, Sparkles, X } from "lucide-react";
 import { BrandLockup } from "@/components/Brand";
 import { useI18n } from "@/components/LanguageProvider";
@@ -9,10 +9,13 @@ import type { AuthUser } from "@/lib/api/auth";
 import type { DataSource } from "@/lib/config";
 import type { HealthState } from "@/lib/types";
 import { cx } from "@/lib/cx";
+import bubbles from "../chat/Bubbles.module.css";
 import { ModelAccessCard, type ModelSignal, type ModelTestResult } from "../settings/ModelAccessCard";
 import styles from "./Welcome.module.css";
 
 const NAME_MAX = 30;
+/** 气泡依次冒出的次序 */
+const order = (index: number) => ({ "--order": index } as CSSProperties);
 
 interface WelcomeProps {
   user: AuthUser;
@@ -115,11 +118,12 @@ export function Welcome({
 
         {step === 1 ? (
           <form key="step-1" className={styles.pane} onSubmit={(event) => void nextStep(event)}>
-            <div className={styles.heading}>
-              <h1>{tx("欢迎来到 Aporia")}</h1>
-              <p className={styles.lead}>
-                {tx("先填个称呼和头像，连上模型后 AI 会通过一次简短对话记住你在学什么与喜欢的讲法。")}
+            <div className={bubbles.stack}>
+              <h1 className={cx(bubbles.bubble, bubbles.pop)}>{tx("你好，我是 Aporia。")}</h1>
+              <p className={cx(bubbles.bubble, bubbles.pop)} style={order(1)}>
+                {tx("以后我陪你一起学，也会记住你在学什么、喜欢怎么讲。")}
               </p>
+              <p className={cx(bubbles.bubble, bubbles.pop)} style={order(2)}>{tx("先认识一下吧，我该怎么叫你？")}</p>
             </div>
 
             <div className={styles.profileRow}>
@@ -197,10 +201,15 @@ export function Welcome({
           </form>
         ) : (
           <div key="step-2" className={styles.pane}>
-            <div className={styles.heading}>
-              <h1>{tx("连接你的 AI 模型")}</h1>
-              <p className={styles.lead}>
-                {tx("接入任意模型后开启首次对话，AI 会了解你在学什么与讲解偏好，自动填充长期记忆。")}
+            <div className={bubbles.stack}>
+              {name.trim() && (
+                <p className={cx(bubbles.bubble, bubbles.mine, bubbles.pop)}>{tx("叫我{name}就好。", { name: name.trim() })}</p>
+              )}
+              <h1 className={cx(bubbles.bubble, bubbles.pop)} style={order(1)}>
+                {name.trim() ? tx("{name}，很高兴认识你。", { name: name.trim() }) : tx("没关系，称呼以后在设置里也能改。")}
+              </h1>
+              <p className={cx(bubbles.bubble, bubbles.pop)} style={order(2)}>
+                {tx("接下来连上一个 AI 模型，我才能真正和你聊。连好后我们先聊几句，我会记下你在学什么、喜欢怎么讲。")}
               </p>
             </div>
 

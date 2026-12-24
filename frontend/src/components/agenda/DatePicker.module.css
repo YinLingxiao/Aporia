@@ -132,3 +132,9 @@
   border-radius: 50%;
   flex-shrink: 0;
 }
+
+.day:disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}

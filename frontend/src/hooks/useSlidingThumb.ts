@@ -37,6 +37,8 @@ export function useSlidingThumb(container: RefObject<HTMLElement | null>, deps: 
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(root);
+    // 数量晚一步读回来会撑宽标签，容器本身却不变，所以每个标签也要盯着
+    root.querySelectorAll('[role="tab"]').forEach((tab) => observer.observe(tab));
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 由调用方给出会改变选中项或宽度的依赖
   }, [container, ...deps]);

@@ -58,6 +58,37 @@ type Problem = {
 | 503 | 缺配置、上游权限/额度/限流问题、数据库异常 |
 | 504 | 模型超时 |
 
+## 助理（Personal Agent）
+
+| 方法 | 路径 | 成功响应 |
+| --- | --- | --- |
+| GET | `/api/assistant` | `Conversation`（`kind == "assistant"`，标题「助理」，`title_source == "user"`）；首次调用创建，并发安全且全局唯一 |
+| POST | `/api/conversations/{conversation_id}/messages/{message_id}/study-suggestions/{suggestion_id}/schedule` | `StudySuggestion[]`（更新后的完整数组） |
+
+- `GET /api/conversations` 与 `recent_conversations` 不包含助理对话；删除或移动到学习空间返回 `409`；GET、发消息、停止、重新生成、切换模型沿用对话接口。
+- 助理对话工具为显式白名单：`learning_overview`、`suggest_study`、`agenda_list`、`agenda_add`、`agenda_update`、`session_search`、`memory`；传 `mode` 不放宽；其他角色不提供 `learning_overview`、`suggest_study`。
+- 回复消息新增 `study_suggestions`（默认 `[]`）。`schedule` 接口请求体为 `{"scheduled_date": "YYYY-MM-DD"}`；仅 `status == "complete"` 的回复可操作（否则 `409`），重复点击幂等只创建一个任务，不存在或跨学生/跨对话返回 `404`，早于今天返回 `422`，原学习空间已删除则任务不带 `subject_id`。该知识点或误区已有未完成任务时直接关联那条任务，不重复创建；对应任务被删除或取消后，`task_id` 返回 `null`，可以重新加入。
+
+## 技能（自定义 Skill）
+
+| 方法 | 路径 | 成功响应 |
+| --- | --- | --- |
+| GET | `/api/skills` | `{custom_skills, system_skills}` |
+| PATCH | `/api/skills/{skill_id}` | 更新后的技能；`subject_id` 传 `null` 改成通用，不传则不变 |
+| GET | `/api/skill-writes?after=` | `{writes, cursor}`，`after` 之后 AI 新存或改动的做法；不传 `after` 只返回起点 |
+
+- 技能带 `subject_id`（`null` 为通用）、`use_count`、`last_used_at`、`extends`。空间技能在该空间的主对话和所有支线里都能列出、加载、修改和停用，此时不看 `role`；通用技能按 `role` 决定用在哪类对话。这些字段不进历史版本，恢复旧版本不会改动它们；移动归属也不产生新版本。
+- `use_count` 每条回复最多加 1，只计成功读到技能正文的情况，读附件不算；为了修改而读全文也算一次。回复的 `used_skills` 列出其中由 AI 学到的（`{id, name}`），本条回复改动过的不列。
+- 删除学习空间时，它的技能保留为通用但自动停用。
+- AI 用 `skill_manage` 修改正文只能用 `old_text` / `new_text` 局部替换：`old_text` 须逐字一致且只对应一处；并且必须在同一条回复里更早的一步用 `load_skill` 读过全文，之后正文没有变化。
+- `extends` 是内置技能的 ID，表示这条是用户对它的补充：不单独出现在技能目录里，加载那个内置技能或选用对应模式时接在正文后面。每个内置技能在每个范围只有一条，上限 1000 字；只能补充模式类和支线类技能。通用的和空间的都有时一起生效，空间的排在后面。
+- AI 存、改、停用技能都要带 `quote`：用户最近 4 条消息里的原话，由代码逐字核对，不含用户引用的 AI 原文；不足 4 个字时要与整条消息一致。同一范围内同名的不重复新建，已停用的在用户重新要求时改写并重新启用。
+- 写入直接生效，不需要确认，也不受“写入前确认”开关影响。回复的 `skill_writes` 记录每次写入，可用 `/undo` 撤销。
+- 复盘时机：对话空闲 5 分钟、切换到别的对话（两者都要新增至少 3 轮）、每 10 轮，以及支线标记已解决（不限轮数）。普通对话、主线、支线都会复盘，助理对话和初识引导不会。先整理记忆，再判断做法，每次最多存或改一条，`skill_writes` 写到最近一条已完成的回复上。
+- 复盘只能改来源对话里用过的技能。用户撤销、停用或删掉过的做法不会自动再学；用户重新启用后恢复。同一对话里的同一句话只用一次。模型给的内容存不了时让它改正一次，仍不行就放弃。
+- 复盘的模型调用失败后，隔 10 分钟、30 分钟、2 小时各重试一次；仍未完成的，下次启动 1 分钟后继续。记忆复盘的轮数在成功后才扣除。
+- 助理的上下文里带有最近 5 次写入和它们现在的状态，没有代为修改的工具。
+
 ## 模型配置
 
 见 `backend/README.md` 和根目录 `.env.example`。仅支持兼容 Chat Completions 且支持

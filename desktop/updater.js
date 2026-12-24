@@ -9,7 +9,7 @@ const UPDATE_DEFAULTS = Object.freeze({
 const CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const GITHUB = Object.freeze({ provider: "github", owner: "YinLingxiao", repo: "Aporia" });
 const CHANNELS = Object.freeze({ state: "updater:state", get: "updater:get-state", check: "updater:check", install: "updater:install" });
-const URL_ERROR = "更新地址必须是 HTTPS 目录地址（本机测试仅允许 http://127.0.0.1），不能含用户名、密码、查询参数或片段。";
+const URL_ERROR = "更新地址要以 https 开头，并且不带用户名、密码和问号后面的参数。";
 
 function validateUpdateUrl(value) {
   if (typeof value !== "string" || value.length > 2048) throw new Error(URL_ERROR);

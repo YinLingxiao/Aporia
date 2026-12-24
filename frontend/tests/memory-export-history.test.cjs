@@ -87,14 +87,14 @@ test('general memory controls export both files and allow choosing two Markdown 
   const page = setup({ exportAgentMemory: async (target) => exports.push(target) }, 'zh');
   const tree = page.render();
   const html = renderToStaticMarkup(tree);
-  assert.match(html, /通用记忆.*导出 USER\.md.*导出 MEMORY\.md.*导入 Markdown.*历史版本/);
+  assert.match(html, /通用记忆.*导出关于你.*导出经验与环境.*从文件导入.*历史版本/);
   const picker = element(tree, (node) => node.type === 'input').props;
   assert.equal(picker.type, 'file');
   assert.match(picker.accept, /\.md/);
   assert.equal(picker.multiple, true);
-  button(tree, '导出 USER.md').onClick();
+  button(tree, '导出关于你').onClick();
   await settle();
-  button(page.render(), '导出 MEMORY.md').onClick();
+  button(page.render(), '导出经验与环境').onClick();
   await settle();
   assert.deepEqual(exports, ['user', 'memory']);
 });
@@ -129,9 +129,9 @@ test('import renders all preview outcomes and sends confirmation only on click',
   await settle();
   const preview = page.render();
   const html = renderToStaticMarkup(preview);
-  assert.match(html, /Import preview.*USER\.md entry 1.*Will add.*new user note/);
+  assert.match(html, /Import preview.*About you, entry 1.*Will add.*new user note/);
   assert.match(html, /Duplicate · skipped.*existing entry/);
-  assert.match(html, /MEMORY\.md entry 1.*Over capacity · skipped.*oversized entry/);
+  assert.match(html, /Experience and setup, entry 1.*Over capacity · skipped.*oversized entry/);
   assert.match(html, /Blocked · Possible secret key.*Blocked · Possible instruction injection/);
   assert.deepEqual(calls, [['preview', files]]);
   assert.deepEqual(page.changes, []);
@@ -151,7 +151,7 @@ test('selecting an invalid filename shows the supported filenames without previe
 
   const tree = page.render();
   assert.equal(element(tree, (node) => node.props.role === 'status')?.props.children,
-    '请选择 USER.md、MEMORY.md，或同时选择这两个文件。');
+    '请选择之前从这里导出的记忆文件，一次最多两个，文件名不要改。');
   assert.doesNotMatch(renderToStaticMarkup(tree), /导入预览/);
   assert.deepEqual(previews, []);
 });
@@ -207,7 +207,7 @@ test('history lists versions by block, previews content and asks before restorin
   page.render();
   await settle();
   const listing = page.render();
-  assert.match(renderToStaticMarkup(listing), /USER\.md<\/button>.*MEMORY\.md<\/button>.*Entries merged.*2026-11-27.*Import Markdown.*2026-11-26/);
+  assert.match(renderToStaticMarkup(listing), /About you<\/button>.*Experience and setup<\/button>.*Entries merged.*2026-11-27.*Import from file.*2026-11-26/);
   const oldVersion = element(listing, (node) => node.type === 'button' && node.props.className === undefined
     && Array.isArray(node.props.children) && node.props.children[1]?.props?.dateTime === versions[1].createdAt);
   assert.ok(oldVersion);
@@ -222,7 +222,7 @@ test('history lists versions by block, previews content and asks before restorin
   button(confirmation, 'Confirm restore').onClick();
   await settle();
   assert.deepEqual(page.changes, [notes]);
-  button(page.render(), 'MEMORY.md').onClick();
+  button(page.render(), 'Experience and setup').onClick();
   page.render();
   await settle();
   assert.deepEqual(calls, [['list', 'user'], ['read', 'user', 41], ['restore', 'user', 41], ['list', 'memory']]);

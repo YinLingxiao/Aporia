@@ -3,6 +3,7 @@
  */
 import { request } from "@/lib/api/http-client";
 import { API_BASE_URL } from "@/lib/config";
+import type { CourseMaterial } from "@/lib/types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- wire payloads are mapped field by field below */
 type Wire = any;
@@ -80,6 +81,39 @@ export function isDocumentFile(name: string): boolean {
 }
 
 const KINDS = new Set<AttachmentKind>(["pdf", "docx", "pptx", "xlsx", "text"]);
+
+/** 消息里的标记只有文件名，按扩展名推断类型；上传中和失败时同理 */
+export function kindFromName(name: string): AttachmentKind {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".pdf")) return "pdf";
+  if (lower.endsWith(".docx") || lower.endsWith(".doc")) return "docx";
+  if (lower.endsWith(".pptx") || lower.endsWith(".ppt")) return "pptx";
+  if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) return "xlsx";
+  return "text";
+}
+
+export type MaterialRef = Pick<CourseMaterial, "id" | "title" | "pageCount" | "subjectId">;
+
+/** 资料库里的一份资料，换成输入框和消息用的文件卡片数据 */
+export function materialToFile(material: MaterialRef): FileAttachment {
+  const kind = kindFromName(material.title);
+  return {
+    id: material.id, name: material.title, kind, units: material.pageCount,
+    unitLabel: kind === "pptx" ? "张幻灯片" : kind === "xlsx" ? "个工作表" : kind === "docx" ? "节" : "页",
+    chars: 0, outline: [], subjectId: material.subjectId ?? null, notes: [],
+  };
+}
+
+/** 按文件名找资料：当前空间的在前，其次是没归类的，最后是其他空间的；同一档里新的在前 */
+export function findMaterials<T extends MaterialRef & { createdAt: string }>(
+  materials: T[], query: string, subjectId: string | null,
+): T[] {
+  const plain = (text: string) => text.toLowerCase().replace(/\s+/g, "");
+  const wanted = plain(query);
+  const tier = (item: T) => (subjectId && item.subjectId === subjectId ? 0 : item.subjectId ? 2 : 1);
+  return materials.filter((item) => plain(item.title).includes(wanted))
+    .sort((a, b) => tier(a) - tier(b) || b.createdAt.localeCompare(a.createdAt));
+}
 
 export function mapAttachment(data: Wire): FileAttachment {
   return {

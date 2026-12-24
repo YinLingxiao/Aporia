@@ -11,6 +11,7 @@
 | POST `/api/materials` | 上传单个文件，multipart 字段名为 `file` |
 | GET `/api/materials/{document_id}/outline` | 资料大纲；PPTX / 旧版 doc·ppt 的降级视图 |
 | GET `/api/materials/{document_id}/text` | 上传时提取的正文，按页/节/幻灯片分组；原件丢失或无法排版渲染时的文字版预览 |
+| GET `/api/materials/{document_id}/cover` | 资料卡片封面：`image` 为 PDF 首页的小图（data URL，画不出来时为 null），`text` 为开头几行字 |
 | GET `/api/materials/search?q=栈&limit=5` | 搜索原文，limit 为 1–10 |
 | DELETE `/api/materials/{document_id}` | 删除资料及检索索引，成功返回 204 |
 

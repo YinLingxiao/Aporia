@@ -18,6 +18,7 @@ function load(file, stubs = {}) {
     if (id.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => String(key) }) };
     if (id === "lucide-react") return new Proxy({}, { get: () => () => null });
     if (id === "@/lib/cx") return { cx: (...values) => values.filter(Boolean).join(" ") };
+    if (id === "@/hooks/useDismissablePanel") return { useDismissablePanel: () => {} };
     return resolveI18n(id) ?? require(id);
   };
   new Function("require", "module", "exports", outputText)(localRequire, mod, mod.exports);
@@ -46,7 +47,7 @@ function harness() {
       }
     },
   };
-  function render(Component, props, expandNames) {
+  function render(Component, props, expandNames = []) {
     cursor = 0;
     function expand(node) {
       if (Array.isArray(node)) return node.map(expand);
@@ -130,18 +131,15 @@ test("fog graph renders accessible localized badges on existing nodes", async ()
     }) } },
   });
   const props = { subjectId: "space", subjectName: "数据结构", onAttack() {}, onOpenThread() {} };
-  h.render(ConceptGraph, props, ["NodeMasteryBadge"]);
+  h.render(ConceptGraph, props);
   await settle();
-  const tree = h.render(ConceptGraph, props, ["NodeMasteryBadge"]);
+  const tree = h.render(ConceptGraph, props);
   const nodes = collect(tree, (node) => node.props["data-node"]);
-  const labels = Object.fromEntries(nodes.map((node) => [
-    node.props["data-node"], collect(node, (child) => child.props["data-level"]).map(textOf),
-  ]));
-  assert.deepEqual(labels, { "mem-3": ["已掌握"], "mem-1": ["未掌握"], "thread-1": ["学习中"], "fog-1": ["证据不足"] });
-  assert.ok(nodes.every((node) => node.props["aria-label"].endsWith(labels[node.props["data-node"]][0])));
+  const labels = Object.fromEntries(nodes.map((node) => [node.props["data-node"], node.props["aria-label"].split(" · ").at(-1)]));
+  assert.deepEqual(labels, { "mem-3": "已掌握", "mem-1": "未掌握", "thread-1": "学习中", "fog-1": "证据不足" });
   assert.doesNotMatch(textOf(tree), /0\.87231|0\.81622|\d+%/);
   assert.deepEqual(refreshed, ["space", "space"]);
-  const otherSpace = h.render(ConceptGraph, { ...props, subjectId: "other" }, ["NodeMasteryBadge"]);
+  const otherSpace = h.render(ConceptGraph, { ...props, subjectId: "other" });
   assert.equal(collect(otherSpace, (node) => node.props["data-level"]).length, 0);
 });
 
@@ -168,14 +166,12 @@ test("fog graph shows a shared thread tier and omits conflicting tiers", async (
     }) } },
   });
   const props = { subjectId: "space", subjectName: "数据结构", onAttack() {}, onOpenThread() {} };
-  h.render(ConceptGraph, props, ["NodeMasteryBadge"]);
+  h.render(ConceptGraph, props);
   await settle();
-  const tree = h.render(ConceptGraph, props, ["NodeMasteryBadge"]);
+  const tree = h.render(ConceptGraph, props);
   const nodes = collect(tree, (node) => node.props["data-node"]);
-  const badges = Object.fromEntries(nodes.map((node) => [
-    node.props["data-node"], collect(node, (child) => child.props["data-level"]).map(textOf),
-  ]));
-  assert.deepEqual(badges, { same: ["已掌握"], mixed: [], unlinked: ["证据不足"] });
+  const levels = Object.fromEntries(nodes.map((node) => [node.props["data-node"], node.props["data-level"]]));
+  assert.deepEqual(levels, { same: "mastered", mixed: undefined, unlinked: "insufficient_evidence" });
   const accessibleNames = Object.fromEntries(nodes.map((node) => [node.props["data-node"], node.props["aria-label"]]));
   assert.match(accessibleNames.same, /同档 · 已掌握$/);
   assert.match(accessibleNames.mixed, /· 混档$/);

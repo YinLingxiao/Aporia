@@ -22,7 +22,7 @@
   max-width: 640px;
   margin: 3px 0 0;
   color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: var(--leading-ui);
 }
 
@@ -51,7 +51,7 @@
 .providerInfo p {
   margin: 0;
   color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: var(--leading-ui);
 }
 

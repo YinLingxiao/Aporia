@@ -34,12 +34,15 @@ SubjectIcon = Literal[
     "compass", "target", "rocket", "lightbulb", "puzzle", "briefcase", "heart", "bookmark",
 ]
 SUBJECT_ICONS = frozenset(SubjectIcon.__args__)
-ConversationKind = Literal["chat", "main", "thread"]
+ConversationKind = Literal["chat", "main", "thread", "assistant"]
 ThreadStatus = Literal["open", "resolved"]
 ExecutionStatus = Literal["queued", "working", "waiting", "idle", "failed", "cancelled"]
 MemoryKind = Literal["misconception", "mastery", "preference"]
 MemoryStatus = Literal["suspected", "needs_review", "improving", "resolved", "observed", "uncertain"]
 MessageStatus = Literal["complete", "streaming", "failed", "cancelled"]
+StudyReason = Literal[
+    "repeated_misconception", "misconception", "quiz_wrong", "low_mastery", "deadline_soon",
+]
 
 
 class StrictModel(BaseModel):
@@ -301,7 +304,13 @@ class SkillWrite(BaseModel):
     name: str
     description: str
     content: str
+    extends: str | None = None
     revoked: bool = False
+
+
+class UsedSkill(BaseModel):
+    id: str
+    name: str
 
 
 class ReviewProposalItem(BaseModel):
@@ -346,6 +355,29 @@ class RouteTarget(StrictModel):
 RouteDecision = Annotated[RouteConfirm | RouteTradeoff | RouteTarget, Field(discriminator="action")]
 
 
+class StudyEvidence(BaseModel):
+    kind: str
+    text: str
+    created_at: str
+
+
+class StudySuggestion(BaseModel):
+    id: str
+    subject_id: str | None = None
+    subject_name: str | None = None
+    topic: str
+    reasons: list[StudyReason] = Field(default_factory=list)
+    evidence: list[StudyEvidence] = Field(default_factory=list)
+    minutes: int
+    advice: str
+    task_id: str | None = None
+
+
+class ScheduleStudySuggestion(StrictModel):
+    scheduled_date: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+                              AfterValidator(valid_deadline)]
+
+
 class ChatMessage(BaseModel):
     id: str
     conversation_id: str
@@ -363,6 +395,8 @@ class ChatMessage(BaseModel):
     memory_writes: list[dict] = Field(default_factory=list)
     used_memory_ids: list[str] = Field(default_factory=list)
     plan_changes: list[dict] = Field(default_factory=list)
+    # What the AI is doing in this reply: {intro, steps: [{title, status}]}
+    task_list: dict | None = None
     suggested_problem_id: str | None = None
     sources: list[SourceReference] = Field(default_factory=list)
     truncated: bool = False
@@ -370,6 +404,7 @@ class ChatMessage(BaseModel):
     files: list[dict] = Field(default_factory=list)
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     skill_writes: list[SkillWrite] = Field(default_factory=list)
+    used_skills: list[UsedSkill] = Field(default_factory=list)
     tool_context_summary: str = ""
     thread_summary: ThreadSummary | None = None
     # Only main-line user messages carry these: each dispatch renders one card under that message.
@@ -379,10 +414,11 @@ class ChatMessage(BaseModel):
     space_outline_card: bool = False
     thread_proposals: list[ThreadProposal] = Field(default_factory=list)
     review_proposal: ReviewProposal | None = None
+    study_suggestions: list[StudySuggestion] = Field(default_factory=list)
     route_draft: dict | None = None
     pending_approval: dict | None = None
     preference_prompt: PreferencePrompt | None = None
-    next_actions: list[Literal["quiz", "schedule", "save_note", "weak_points"]] = Field(default_factory=list)
+    next_actions: list[Literal["quiz", "schedule", "save_note"]] = Field(default_factory=list)
     checkpoint_available: bool = False
     checkpoint_blocked_reason: str | None = None
     created_at: str

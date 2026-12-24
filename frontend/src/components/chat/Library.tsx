@@ -23,8 +23,9 @@ import { FolderDeleteDialog } from "@/components/materials/FolderDeleteDialog";
 import { FolderNameInput } from "@/components/materials/FolderNameInput";
 import { useMaterialFolders } from "@/components/materials/useMaterialFolders";
 import folderStyles from "@/components/materials/folders.module.css";
-import { askInComposer } from "./widgets/widgetEvents";
+import { askInComposer, attachInComposer } from "./widgets/widgetEvents";
 import styles from "./Library.module.css";
+import { Leave } from "@/components/ui/Leave";
 
 type Category = "doc" | "slides" | "sheet" | "text";
 type SortKey = "name" | "date" | "size" | "kind";
@@ -82,6 +83,8 @@ interface LibraryProps {
   /** 空间笔记的字数；0 表示还没有内容 */
   notesChars: number;
   onOpenNotes: () => void;
+  /** 资料已经挂到主对话的输入框：让输入框露出来 */
+  onAttached?: () => void;
   onChange: (event?: Extract<UploadEvent, { type: "done" }>) => void;
 }
 
@@ -112,7 +115,7 @@ function readDrag(event: DragEvent): DragPayload | null {
  * 空间资料库：上传的讲义、空间笔记和本地工作区放在同一张文件列表里，
  * 可以建文件夹归类、按类型筛选、按列排序，在列表和卡片之间切换，也可以直接把文件拖进来。
  */
-export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange }: LibraryProps) {
+export function Library({ subjectId, subjects, notesChars, onOpenNotes, onAttached, onChange }: LibraryProps) {
   const { t, tx, lang } = useI18n();
   const client = useMemo(() => createMaterialClient(), []);
   const input = useRef<HTMLInputElement>(null);
@@ -239,9 +242,18 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange
     />
   );
 
+  // 拖到文件夹是移动，拖到输入框是引用（copy）；引用时要用到文件名和页数
   const startDrag = (event: DragEvent, kind: DragPayload["kind"], id: string) => {
-    event.dataTransfer.setData(MATERIAL_DRAG_TYPE, JSON.stringify({ kind, id }));
-    event.dataTransfer.effectAllowed = "move";
+    const material = kind === "material" ? items.find((item) => item.id === id) : undefined;
+    event.dataTransfer.setData(MATERIAL_DRAG_TYPE, JSON.stringify({
+      kind, id, ...(material && { title: material.title, pageCount: material.pageCount, subjectId: material.subjectId ?? null }),
+    }));
+    event.dataTransfer.effectAllowed = "copyMove";
+  };
+
+  const askWith = (item: CourseMaterial) => {
+    if (attachInComposer(null, item)) onAttached?.();
+    else setError(tx("现在没有可用的输入框，请回到对话里用 @ 引用这份资料。"));
   };
 
   const dropItem = (targetId: string | null, event: DragEvent) => {
@@ -263,6 +275,7 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange
       if (!event.dataTransfer.types.includes(MATERIAL_DRAG_TYPE)) return;
       event.preventDefault();
       event.stopPropagation();
+      event.dataTransfer.dropEffect = "move";
       setDropTarget(targetId);
     },
     onDragLeave: () => setDropTarget((current) => (current === targetId ? undefined : current)),
@@ -273,7 +286,7 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange
     <span className={styles.actions}>
       <button
         type="button" aria-label={tx("就「{title}」提问", { title: item.title })} title={tx("就这份资料提问")}
-        onClick={() => askAbout(tx("请基于课程资料「{title}」帮我梳理重点：", { title: item.title }))}
+        onClick={() => askWith(item)}
       >
         <MessageSquareText size={13} aria-hidden />
       </button>
@@ -354,7 +367,6 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange
           <select value={filter} onChange={(event) => setFilter(event.target.value as Category | "all")} aria-label={tx("按类型筛选")}>
             {FILTERS.map(({ id, label }) => <option key={id} value={id}>{tx(label)}</option>)}
           </select>
-          <ChevronDown size={12} aria-hidden />
         </label>
         <div className={styles.views} role="group" aria-label={tx("显示方式")}>
           <button type="button" aria-pressed={view === "grid"} aria-label={tx("卡片")} title={tx("卡片")} className={cx(view === "grid" && styles.viewOn)} onClick={() => setView("grid")}>
@@ -365,7 +377,7 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange
           </button>
         </div>
         <div className={styles.toolbarActions}>
-          <button type="button" className={styles.add} onClick={() => setCreating(true)}>
+          <button type="button" className={cx(styles.add, styles.addQuiet)} onClick={() => setCreating(true)}>
             <FolderPlus size={13} aria-hidden />
             <span>{t("materials.newFolder")}</span>
           </button>
@@ -587,7 +599,7 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange
         <span>{active > 0 ? tx("正在上传并解析 {count} 个文件…", { count: active }) : tx("{count} 个文件", { count: total })}</span>
         {dragging && <span>{tx("松开即可上传")}</span>}
       </footer>
-      {movingItem && (
+      <Leave>{movingItem && (
         <MaterialMoveDialog
           material={movingItem}
           subjectId={subjectId}
@@ -601,8 +613,8 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange
             onChange();
           }}
         />
-      )}
-      {batchMoving && (
+      )}</Leave>
+      <Leave>{batchMoving && (
         <MaterialMoveDialog
           subjectId={subjectId}
           materialIds={[...helpers.selectedMaterials]}
@@ -616,8 +628,8 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange
             setBatchMoving(false);
           }}
         />
-      )}
-      {helpers.movingFolder && (
+      )}</Leave>
+      <Leave>{helpers.movingFolder && (
         <MaterialMoveDialog
           folder={helpers.movingFolder}
           subjectId={subjectId}
@@ -626,15 +638,15 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onChange
           onClose={() => helpers.setMovingFolder(null)}
           onMove={async (_targetId, folderId) => { await helpers.moveFolder(helpers.movingFolder!.id, folderId ?? null, true); }}
         />
-      )}
-      {helpers.deletingFolder && (
+      )}</Leave>
+      <Leave>{helpers.deletingFolder && (
         <FolderDeleteDialog
           folder={helpers.deletingFolder}
           materialCount={helpers.materialCount(helpers.deletingFolder.id, items)}
           onCancel={() => helpers.setDeletingFolder(null)}
           onDelete={async (mode) => { await helpers.deleteFolder(helpers.deletingFolder!.id, mode, true); }}
         />
-      )}
+      )}</Leave>
     </div>
   );
 }

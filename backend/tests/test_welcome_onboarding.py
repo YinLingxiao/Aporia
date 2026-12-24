@@ -108,7 +108,7 @@ def test_onboarding_start_creates_greeting_mounts_skill_and_completes_on_memory_
 
         conv = client.get(f"/api/conversations/{cid}").json()
         assert len(conv["messages"]) == 1 and conv["messages"][0]["role"] == "assistant"
-        assert "你好，小林！" in conv["messages"][0]["content"]
+        assert conv["messages"][0]["content"].startswith("小林，")
 
         send(client, cid, "我最近在学计算机组成原理，喜欢先看例子再看定义", "req-onb-1")
         ctx = learning_context(model.calls[0])

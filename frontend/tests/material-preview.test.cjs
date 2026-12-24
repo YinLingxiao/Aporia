@@ -23,6 +23,7 @@ new Function('module', 'exports', 'require', js)(mod, mod.exports, name => {
     pptxFrameDocument: () => "",
   };
   if (name === './chat/Markdown') return { Markdown: () => null };
+  if (name === '@/hooks/useDismissablePanel') return { useDismissablePanel: () => {} };
   return require(name);
 });
 const panel = mod.exports;
@@ -105,6 +106,7 @@ test('PPTX 预览：同一个 iframe 只写一次 srcdoc，缩放变化时换新
       pptxFrameDocument: (html, scale) => `zoom:${scale}`,
     };
     if (name === './chat/Markdown') return { Markdown: () => null };
+    if (name === '@/hooks/useDismissablePanel') return { useDismissablePanel: () => {} };
     return require(name);
   });
   let open;

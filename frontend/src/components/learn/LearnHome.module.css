@@ -11,7 +11,7 @@
   width: 100%;
   max-width: 780px;
   margin: 0 auto;
-  animation: appear 220ms ease-out;
+  animation: appear var(--t-ui) ease-out;
 }
 
 .greeting {
@@ -20,17 +20,24 @@
   overflow-wrap: anywhere;
 }
 
-.stats, .spaceGrid {
+.spaceGrid {
   display: grid;
   gap: 10px;
 }
 
 .stats {
+  display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* 用 1px 间隙露出底色当分隔线，换成两列时也不用另外处理 */
+  gap: 1px;
   margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--border);
 }
 
-.stat, .space {
+.space {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
@@ -38,21 +45,23 @@
 
 .stat {
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 12px 14px;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 12px 10px;
+  background: var(--bg-elevated);
+  text-align: center;
 }
 
 .stat dt, .activity figcaption, .progress {
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.5;
 }
 
 .stat dd {
   margin: 0;
-  font-size: clamp(18px, 4cqi, 26px);
+  font-size: var(--text-xl);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -63,16 +72,37 @@
 }
 
 .heatmap {
-  display: grid;
-  grid-template-columns: repeat(26, minmax(0, 1fr));
-  grid-template-rows: repeat(7, auto);
-  grid-auto-flow: column;
-  gap: clamp(2px, 0.65cqi, 5px);
+  display: flex;
+  gap: 3px;
+  padding-bottom: 22px;
+}
+
+.week {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
 }
 
 .cell {
   aspect-ratio: 1;
-  border-radius: clamp(2px, 0.5cqi, 4px);
+  border-radius: 3px;
+}
+
+.cell:hover {
+  box-shadow: 0 0 0 1px var(--text-secondary);
+}
+
+.month {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .level0 { background: var(--bg-subtle); }
@@ -87,7 +117,7 @@
 }
 
 .activity figcaption {
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .recent {
@@ -132,7 +162,7 @@
 }
 
 .spaceName {
-  font-size: 13.5px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -144,9 +174,11 @@
 
 @container (max-width: 580px) {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .older1 { display: none; }
 }
 
 @container (max-width: 420px) {
+  .older2 { display: none; }
   .spaceGrid { grid-template-columns: minmax(0, 1fr); }
 }
 

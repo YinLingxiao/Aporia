@@ -12,8 +12,11 @@ import { SpaceIcon } from "../chat/SpaceIcon";
 import spaceStyles from "../chat/SpacesPage.module.css";
 import styles from "./LearnHome.module.css";
 
-const WEEKS = 26;
+/** 一整年，按周一对齐；窄屏由样式收起较早的几周 */
+const WEEKS = 53;
 const DAYS = WEEKS * 7;
+/** 收起较早的几周后还剩多少周，和样式里的断点一致 */
+const COMPACT_WEEKS = [36, 22];
 
 interface LearnHomeProps {
   displayName: string;
@@ -57,13 +60,20 @@ export function LearnHome({ displayName, subjects, sidebarOpen, onOpenSidebar, o
     return () => controller.abort();
   }, [today]);
 
-  const calendar = useMemo(() => {
+  const weeks = useMemo(() => {
     const formatter = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
+    const monthName = new Intl.DateTimeFormat(locale, { month: "short" });
     const daysSinceMonday = (today.getDay() + 6) % 7;
     const start = today.getDate() - daysSinceMonday - (WEEKS - 1) * 7;
-    return Array.from({ length: DAYS }, (_, index) => {
-      const date = new Date(today.getFullYear(), today.getMonth(), start + index, 12);
-      return { key: dateKey(date), label: formatter.format(date) };
+    return Array.from({ length: WEEKS }, (_, week) => {
+      const days = Array.from({ length: 7 }, (_, day) => new Date(today.getFullYear(), today.getMonth(), start + week * 7 + day, 12));
+      // 月份写在 1 号所在的那一周；最后两周放不下就不写
+      const first = week < WEEKS - 2 ? days.find((date) => date.getDate() === 1) : undefined;
+      return {
+        key: dateKey(days[0]),
+        month: first ? monthName.format(first) : null,
+        days: days.filter((date) => dateKey(date) <= dateKey(today)).map((date) => ({ key: dateKey(date), label: formatter.format(date) })),
+      };
     });
   }, [locale, today]);
 
@@ -101,16 +111,23 @@ export function LearnHome({ displayName, subjects, sidebarOpen, onOpenSidebar, o
 
         <figure className={styles.activity} aria-label={t("learnHome.activity")}>
           <div className={styles.heatmap}>
-            {calendar.map(({ key, label }) => {
-              const count = counts.get(key) ?? 0;
-              return (
-                <time key={key} dateTime={key}
-                  className={cx(styles.cell, levelClass(count), key === todayKey && styles.today)}
-                  title={t("learnHome.activityDay", { date: label, count: numbers.format(count) })}
-                  aria-current={key === todayKey ? "date" : undefined}
-                />
-              );
-            })}
+            {weeks.map(({ key: weekKey, month, days }, index) => (
+              <div key={weekKey} className={cx(styles.week, ...COMPACT_WEEKS.map((shown, step) => (
+                index < WEEKS - shown && styles[`older${step + 1}`]
+              )))}>
+                {days.map(({ key, label }) => {
+                  const count = counts.get(key) ?? 0;
+                  return (
+                    <time key={key} dateTime={key}
+                      className={cx(styles.cell, levelClass(count), key === todayKey && styles.today)}
+                      title={t("learnHome.activityDay", { date: label, count: numbers.format(count) })}
+                      aria-current={key === todayKey ? "date" : undefined}
+                    />
+                  );
+                })}
+                {month && <span className={styles.month} aria-hidden>{month}</span>}
+              </div>
+            ))}
           </div>
           <figcaption>{t("learnHome.activityNote")}</figcaption>
         </figure>

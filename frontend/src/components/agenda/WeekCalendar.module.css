@@ -19,13 +19,14 @@
 .markers button { text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; width: 100%; padding: 2px 4px; border-radius: 3px; font-size: var(--text-xs); }
 .markers .deadline { border: none; background: var(--red-soft); color: var(--red); }
 .deadline svg { vertical-align: -1px; margin-right: 4px; }
-.markers .thread { border: 1px solid var(--accent-soft-strong); background: var(--accent-soft); color: var(--accent-text); }
+/* 学习空间的颜色只用在左侧色条和很淡的底色上，文字始终是正文色 */
+.markers .thread { border: none; border-left: 3px solid var(--space, var(--border-strong)); background: color-mix(in srgb, var(--space, var(--text-tertiary)) 12%, var(--bg-elevated)); color: var(--text); }
 .thread:disabled { cursor: default; }
 .allDayRow { display: flex; border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border); flex-shrink: 0; max-height: 150px; overflow-y: auto; }
 .allDayRow > .gutter { width: 58px; flex-shrink: 0; }
 .allDayGrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); flex: 1; }
 .allDayCell { min-height: 48px; border-left: 1px solid var(--border); padding: 5px 4px; display: flex; flex-direction: column; gap: 4px; }
-.allDayTask { display: flex; gap: 4px; align-items: center; text-align: left; background: var(--bg-subtle); border: 1px solid var(--border-strong); border-radius: 4px; padding: 3px 5px; min-height: 25px; touch-action: none; }
+.allDayTask { display: flex; gap: 4px; align-items: center; text-align: left; background: color-mix(in srgb, var(--space, var(--text-tertiary)) 12%, var(--bg-elevated)); border: none; border-left: 3px solid var(--space, var(--border-strong)); border-radius: 4px; padding: 3px 5px; min-height: 25px; touch-action: none; }
 .allDayTask span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .timeScroll { overflow-y: auto; min-height: 160px; flex: 1; scrollbar-width: thin; scrollbar-color: var(--border-strong) var(--bg); scrollbar-gutter: stable; }
 .timeBody { display: flex; position: relative; }
@@ -39,14 +40,14 @@
 .slot { display: block; width: 100%; height: 36px; border: none; border-bottom: 1px solid var(--border-subtle); background: var(--bg); }
 .slot:nth-child(even) { border-bottom-color: var(--border); }
 .slot:hover { background: var(--bg-hover); }
-.block { position: absolute; border: 1px solid var(--accent-soft-strong); border-radius: 4px; background: var(--bg-elevated); color: var(--accent-text); overflow: hidden; z-index: 2; }
-.blockMain { width: 100%; height: 100%; padding: 2px 5px 4px; display: flex; flex-direction: column; align-items: flex-start; gap: 0; background: var(--accent-soft); border: none; text-align: left; touch-action: none; user-select: none; overflow: hidden; }
-.blockMain:hover { background: var(--accent-soft-strong); }
+.block { position: absolute; border-left: 3px solid var(--space, var(--border-strong)); border-radius: 4px; background: color-mix(in srgb, var(--space, var(--text-tertiary)) 14%, var(--bg-elevated)); color: var(--text); overflow: hidden; z-index: 2; }
+.blockMain { width: 100%; height: 100%; padding: 2px 5px 4px; display: flex; flex-direction: column; align-items: flex-start; gap: 0; background: transparent; border: none; text-align: left; touch-action: none; user-select: none; overflow: hidden; }
+.blockMain:hover { background: color-mix(in srgb, var(--space, var(--text-tertiary)) 14%, transparent); }
 .blockTitle { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; line-height: 16px; flex-shrink: 0; }
 .blockTitle svg { vertical-align: -2px; margin-right: 3px; }
 .blockTime { font-size: var(--text-2xs); line-height: 11px; white-space: nowrap; flex-shrink: 0; }
-.resize { position: absolute; bottom: 0; left: 0; width: 100%; height: 7px; border: none; background: var(--accent-soft); cursor: ns-resize !important; touch-action: none; }
-.resize:hover { background: var(--accent-soft-strong); }
+.resize { position: absolute; bottom: 0; left: 0; width: 100%; height: 7px; border: none; background: transparent; cursor: ns-resize !important; touch-action: none; }
+.resize:hover { background: color-mix(in srgb, var(--space, var(--text-tertiary)) 40%, transparent); }
 .block[data-done="true"], .allDayTask[data-done="true"] { opacity: 0.5; text-decoration: line-through; }
 .block[data-preview="true"], .allDayTask[data-preview="true"] { outline: 2px dashed var(--accent); outline-offset: -2px; z-index: 4; }
 .now { pointer-events: none; position: absolute; width: 100%; height: 1px; background: var(--red); z-index: 3; }

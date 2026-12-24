@@ -80,7 +80,8 @@ def test_plan_prompts_drop_the_answer_gate():
     assert "没说没懂" in _LEARNING_CONTEXT and "不要为检验理解出题" in _LEARNING_CONTEXT
     assert "不能回退 done" in _LEARNING_CONTEXT and "最多一个" in _LEARNING_CONTEXT
     assert "不预填没讲到的" in _LEARNING_CONTEXT and "不用 agenda 工具代替" in _LEARNING_CONTEXT
-    assert "讲完且没说没懂就标 done" in desc and "讲完且没说没懂就标 done" in THREAD_ROLE_PROMPT
+    assert "刚讲完的先留在 in_progress" in desc and "刚讲完的先留在 in_progress" in _LEARNING_CONTEXT
+    assert "标 done" in THREAD_ROLE_PROMPT
     assert "needs_user=true" in practice and "答对" not in practice
     assert "学习者答对后系统会自动把该步骤标为完成" in WIDGET_SCHEMA_GUIDE
 
@@ -253,3 +254,127 @@ def test_analysis_fallback_emits_plan_and_persists_assistant_changes(tmp_path):
         assert message["plan_changes"] == [{"step_id": sid, "title": "自测", "from": "awaiting_learner", "to": "done"}]
         assert model.analysis_calls[-1]["learning_plan"]["steps"][0]["status"] == "awaiting_learner"
         assert client.get(f"/api/conversations/{cid}").json()["messages"][-1]["plan_changes"] == message["plan_changes"]
+
+
+def used_thread(store, subject_id, request):
+    thread = store.create_thread(STUDENT, subject_id, title="讲解", anchor_message_id=None, client_request_id=request)
+    store.add_user_message(thread, "开始", f"{request}-start")  # 没写过话的支线会被复用
+    return thread
+
+
+def shared_route(tmp_path):
+    """主线计划的第一步交给支线 one，第三步交给支线 two。"""
+    ctx, store = ctx_for(tmp_path)
+    subject = store.conversation_subject(ctx.conversation_id)
+    main = store.subject(subject.id, STUDENT).main_conversation_id
+    one, two = (used_thread(store, subject.id, f"shared-thread-{n}") for n in (1, 2))
+    ctx.conversation_id = main
+    route = call("update_plan", {"steps": [step("A", "in_progress", thread_id=one), step("B"),
+                                           step("C", thread_id=two)]}, ctx)["plan"]
+    return ctx, store, main, one, two, route
+
+
+def test_learning_in_a_thread_ticks_the_main_route(tmp_path):
+    ctx, store, main, one, two, route = shared_route(tmp_path)
+    plans = PlanStore(store)
+    a, b, c = (item["id"] for item in route["steps"])
+    assert plans.read(one, STUDENT) == plans.read(main, STUDENT)
+    context, events = plans.context(one, STUDENT)
+    assert "不要再另列计划" in context["from_main"] and "没答也照样勾" in context["from_main"] and events == []
+    assert [item.get("here", False) for item in context["steps"]] == [True, False, False]
+    assert "from_main" not in plans.context(main, STUDENT)[0]
+
+    pushed = []
+    ctx.conversation_id, ctx.on_plan = one, pushed.append
+    user = store.add_user_message(one, "懂了，下一步", "shared-user-1")
+    ctx.assistant_message_id = store.start_reply(one, user, [])
+    # 先列新的一步、再勾上一步，结果也一样；没提到的步骤原样保留
+    result = call("update_plan", {"steps": [step("B", "in_progress", id=b), step("A", "done", id=a)]}, ctx)
+    assert result["rejected_changes"] == []
+    main_plan = plans.read(main, STUDENT)
+    assert [(item["title"], item["status"], item["thread_id"]) for item in main_plan["steps"]] == [
+        ("A", "done", one), ("B", "in_progress", one), ("C", "pending", two)]
+    assert pushed[-1]["conversation_id"] == main and pushed[-1]["version"] == main_plan["version"]
+    assert [change["to"] for change in store.message(ctx.assistant_message_id, STUDENT).plan_changes] == ["done", "in_progress"]
+
+
+def test_a_thread_cannot_rewrite_the_route_or_touch_other_threads(tmp_path):
+    ctx, store, main, one, two, route = shared_route(tmp_path)
+    a, b, c = (item["id"] for item in route["steps"])
+    ctx.conversation_id = one
+    result = call("update_plan", {"steps": [
+        step("改名", "in_progress", id=a), step("B", "in_progress", id=b), step("C", "done", id=c), step("新的一步"),
+    ]}, ctx)
+    assert [(item["title"], item["status"]) for item in result["plan"]["steps"]] == [
+        ("A", "in_progress"), ("B", "pending"), ("C", "pending")]
+    assert len(result["rejected_changes"]) == 3
+    call("update_plan", {"steps": [step("A", "done", id=a)]}, ctx)
+    again = call("update_plan", {"steps": [step("A", "in_progress", id=a)]}, ctx)
+    assert again["plan"]["steps"][0]["status"] == "done"
+
+
+def test_user_controls_in_a_thread_reach_the_main_route(tmp_path):
+    ctx, store, main, one, two, route = shared_route(tmp_path)
+    plans = PlanStore(store)
+    plans.user_action(one, STUDENT, "patch", route["steps"][1]["id"], status="skipped")
+    assert plans.read(main, STUDENT)["steps"][1]["status"] == "skipped"
+    assert plans.context(one, STUDENT)[1] == [] and plans.context(main, STUDENT)[1] == ["用户跳过了「B」"]
+
+
+def test_main_updates_keep_the_link_when_the_model_omits_it(tmp_path):
+    ctx, store, main, one, two, route = shared_route(tmp_path)
+    updated = call("update_plan", {"steps": [step(item["title"], item["status"], id=item["id"])
+                                             for item in route["steps"]]}, ctx)["plan"]
+    assert [item["thread_id"] for item in updated["steps"]] == [one, None, two]
+
+
+def test_an_unlinked_thread_keeps_its_own_plan(tmp_path):
+    ctx, store, main, one, two, route = shared_route(tmp_path)
+    subject = store.conversation_subject(main)
+    alone = used_thread(store, subject.id, "shared-alone")
+    ctx.conversation_id = alone
+    own = call("update_plan", {"steps": [step("X", "in_progress")]}, ctx)["plan"]
+    assert own["conversation_id"] == alone
+    assert [item["title"] for item in PlanStore(store).read(main, STUDENT)["steps"]] == ["A", "B", "C"]
+
+
+def test_continuing_in_a_resolved_thread_does_not_tick_the_step_just_started(tmp_path):
+    ctx, store, main, one, two, route = shared_route(tmp_path)
+    plans = PlanStore(store)
+    store.resolve_thread(one, STUDENT, "讲解", "学完了第一步。", [])
+    assert [item["status"] for item in plans.read(main, STUDENT)["steps"]] == ["done", "pending", "pending"]
+    ctx.conversation_id = one
+    call("update_plan", {"steps": [step("B", "in_progress", id=route["steps"][1]["id"])]}, ctx)
+    assert [item["status"] for item in plans.read(main, STUDENT)["steps"]] == ["done", "in_progress", "pending"]
+
+
+def test_a_step_the_user_skipped_stays_skipped(tmp_path):
+    ctx, store, main, one, two, route = shared_route(tmp_path)
+    plans = PlanStore(store)
+    a, b, c = (item["id"] for item in route["steps"])
+    plans.user_action(main, STUDENT, "patch", b, status="skipped")
+    plans.user_action(main, STUDENT, "patch", c, status="skipped")
+    ctx.conversation_id = one
+    call("update_plan", {"steps": [step("A", "in_progress", id=a), step("B", "skipped", id=b), step("C", "skipped", id=c)]}, ctx)
+    assert plans.read(main, STUDENT)["steps"][1]["thread_id"] is None
+    for thread in (one, two):
+        store.resolve_thread(thread, STUDENT, "讲解", "学完了。", [])
+    assert [item["status"] for item in plans.read(main, STUDENT)["steps"]] == ["done", "skipped", "skipped"]
+
+
+def test_a_correct_quiz_in_a_thread_can_tick_only_its_own_current_step(tmp_path):
+    ctx, store, main, one, two, route = shared_route(tmp_path)
+    plans = PlanStore(store)
+    a, b, c = (item["id"] for item in route["steps"])
+    with store.connection() as db:
+        assert plans.quiz_step_ids(db, one) == {a}
+        assert plans.quiz_step_ids(db, two) == plans.quiz_step_ids(db, main) == set()
+        assert plans.complete_awaiting_step(db, one, STUDENT, c) is None
+        assert plans.complete_awaiting_step(db, one, STUDENT, a) == {"id": a, "title": "A"}
+    assert [item["status"] for item in plans.read(main, STUDENT)["steps"]] == ["done", "pending", "pending"]
+
+
+def test_the_after_reply_check_in_a_thread_reads_the_shared_route(tmp_path):
+    ctx, store, main, one, two, route = shared_route(tmp_path)
+    plan, changes = PlanStore(store).apply_analysis(one, STUDENT, [], None, None)
+    assert plan["conversation_id"] == main and changes == []

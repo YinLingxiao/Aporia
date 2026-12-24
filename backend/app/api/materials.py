@@ -146,6 +146,15 @@ def material_router(library: MaterialStore, subject_exists: Callable[[str, str],
             raise HTTPException(404, '资料不存在或已删除。')
         return result
 
+    @router.get('/{document_id}/cover')
+    def material_cover(document_id: str, request: Request, response: Response, student_id: str | None = None):
+        result = library.cover(document_id, owner(request, student_id))
+        if result is None:
+            raise HTTPException(404, '资料不存在或已删除。')
+        # 上传后内容不再变，浏览器记住一天，来回切换资料库时不用重画
+        response.headers['Cache-Control'] = 'private, max-age=86400'
+        return result
+
     @router.get('/search', response_model=list[SourceReference])
     def search_materials(request: Request, q: Annotated[str, Query(min_length=1, max_length=600)],
                          limit: Annotated[int, Query(ge=1, le=10)] = 5,

@@ -115,6 +115,10 @@ export function createMaterialClient(baseUrl = API_BASE_URL) {
     async search(query: string): Promise<SourceReference[]> {
       return (await request<WireSource[]>(baseUrl, `/api/materials/search?q=${encodeURIComponent(query)}`)).map(mapSource);
     },
+    /** 卡片封面：PDF 是首页小图；其他格式只有开头几行字 */
+    async cover(id: string): Promise<{ image: string | null; text: string }> {
+      return request<{ image: string | null; text: string }>(baseUrl, `/api/materials/${encodeURIComponent(id)}/cover`);
+    },
     /** 大纲（标题列表）：用于 PPTX / 旧版 doc·ppt 的「大纲预览」降级视图 */
     async outline(id: string): Promise<string[]> {
       const data = await request<{ outline: string[] }>(baseUrl, `/api/materials/${encodeURIComponent(id)}/outline`);

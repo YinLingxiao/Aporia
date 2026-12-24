@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createContext } = require('react');
 const ts = require('typescript');
 
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'knowgap-i18n-support-'));
@@ -18,6 +19,12 @@ for (const file of fs.readdirSync(path.join(__dirname, '../src/lib/i18n')).filte
 const i18n = require(path.join(temporary, 'lib/i18n/index.js'));
 const errors = require(path.join(temporary, 'lib/i18n/errors.js'));
 
+const leave = { LeavingContext: createContext(false), Leave: ({ children }) => children || null };
+const motion = { exports: {} };
+new Function('module', 'exports', ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/lib/motion.ts'), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(motion, motion.exports);
+
 const value = {
   lang: 'zh',
   setLang() {},
@@ -30,6 +37,10 @@ function resolveI18n(name) {
   if (name === '@/components/LanguageProvider') return { useI18n: () => value, LanguageProvider: ({ children }) => children };
   if (name === '@/lib/i18n') return i18n;
   if (name === '@/lib/i18n/errors') return errors;
+  if (name === '@/lib/motion') return motion.exports;
+  // 组件测试关心开和关，退场动画本身在 motion.test.cjs 里测
+  if (name === '@/hooks/useLeaving') return { useLeaving: (value) => ({ value: value || null, leaving: false }) };
+  if (name === '@/components/ui/Leave') return leave;
   return undefined;
 }
 

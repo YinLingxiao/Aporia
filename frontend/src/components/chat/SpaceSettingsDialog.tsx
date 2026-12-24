@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
-import { BarChart3, Brain, CheckCircle2, RefreshCw, Settings2, Trash2, X } from "lucide-react";
+import { BarChart3, Brain, RefreshCw, Settings2, Trash2, X } from "lucide-react";
 import { useI18n } from "@/components/LanguageProvider";
 import { chatApi } from "@/lib/chat/api";
 import { toApiError } from "@/lib/api/errors";
@@ -31,6 +31,8 @@ interface SpaceSettingsDialogProps {
   subjects: Subject[];
   conversationTitles: Record<string, string>;
   onClose: () => void;
+  /** 已经关掉，正在淡出 */
+  leaving?: boolean;
   onUpdate: (id: string, input: SpaceInput) => Promise<boolean>;
   /** 主线对话当前的模型；null 表示用全局默认。 */
   mainModelKey: string | null;
@@ -43,8 +45,6 @@ interface SpaceSettingsDialogProps {
   onDeleteMemory: MemoryItemProps["onDelete"];
   /** 打开这个空间里的一段对话（主线或支线），留在空间页里。 */
   onOpenConversation: (id: string) => void;
-  /** 针对一个待巩固的卡点开一条巩固支线；没有主线时不提供。 */
-  onPractice?: (memory: LearnerMemory) => void;
 }
 
 const MEMORY_GROUPS: MemoryKind[] = ["misconception", "mastery", "preference"];
@@ -97,10 +97,10 @@ function useLatest<T>(value: T) {
 
 /**
  * 学习空间设置：通用（名称、目标、模型、删除）、记忆（教学说明、Memory.md、支线记录、误区与掌握、汇总进总记忆）、
- * 用量（学习足迹与 Token）。改动即时保存；关弹窗或切分区时，还没失焦的输入也会保存。
+ * 用量（学习足迹数字与 Token）。改动即时保存；关弹窗或切分区时，还没失焦的输入也会保存。
  */
 export function SpaceSettingsDialog(props: SpaceSettingsDialogProps) {
-  const { onClose } = props;
+  const { onClose, leaving = false } = props;
   const { t, tx } = useI18n();
   const [tab, setTab] = useState<SpaceSettingsTab>(props.initialTab ?? "general");
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -119,10 +119,11 @@ export function SpaceSettingsDialog(props: SpaceSettingsDialogProps) {
 
   // 打开时把焦点移进弹窗，关闭时还给打开它的按钮
   useEffect(() => {
+    if (leaving) return;
     const opener = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus();
     return () => { if (opener && document.contains(opener)) opener.focus(); };
-  }, []);
+  }, [leaving]);
 
   useEffect(() => {
     if (paneRef.current) paneRef.current.scrollTop = 0;
@@ -136,7 +137,7 @@ export function SpaceSettingsDialog(props: SpaceSettingsDialogProps) {
   const active = tabs.find((item) => item.key === tab) ?? tabs[0];
 
   return (
-    <div className={styles.backdrop} onMouseDown={onClose}>
+    <div className={styles.backdrop} onMouseDown={onClose} data-leaving={leaving || undefined} inert={leaving}>
       <div
         ref={dialogRef}
         tabIndex={-1}
@@ -968,33 +969,6 @@ function UsagePane(props: SpaceSettingsDialogProps) {
           <Stat value={openThreads} label={tx("进行中支线")} />
           <Stat value={subject.materialCount} label={tx("资料")} />
         </div>
-        {weak.length > 0 && (
-          <ul className={styles.weakList}>
-            {weak.map((memory) => (
-              <li key={memory.id}>
-                <div>
-                  <strong>{memory.topic}</strong>
-                  <p>{memory.summary}</p>
-                </div>
-                {props.onPractice && (
-                  <button type="button" className={styles.ghostBtn} onClick={() => props.onPractice?.(memory)}>
-                    {tx("专项攻克")}
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {mastered.length > 0 && (
-          <ul className={styles.doneList}>
-            {mastered.map((memory) => (
-              <li key={memory.id}>
-                <CheckCircle2 size={13} aria-hidden />
-                <span>{tx("{topic}：{summary}", { topic: memory.topic, summary: memory.summary })}</span>
-              </li>
-            ))}
-          </ul>
-        )}
       </div>
 
       <div className={styles.block}>

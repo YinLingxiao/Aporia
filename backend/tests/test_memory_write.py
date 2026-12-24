@@ -47,7 +47,7 @@ def test_initialize_is_idempotent_and_preserves_existing_notes(tmp_path):
     with store.connection() as db:
         columns = [row[1] for row in db.execute("PRAGMA table_info(memory_write_log)").fetchall()]
         assert columns == ["id", "student_id", "layer", "content", "conversation_id", "message_id", "created_at",
-                           "compact_version_id"]
+                           "compact_version_id", "old_text"]
     assert len(write_logs(store)) == 1
 
 
@@ -86,6 +86,7 @@ def test_apply_appends_event_item_and_keeps_model_wording(tmp_path):
     )
     assert result.startswith("已更新笔记（")
     assert events[-1]["layer"] == "MEMORY" and events[-1]["content"] == "新结论"
+    assert (events[-1]["action"], events[-1]["old_text"]) == ("patch", "旧结论")
     assert store.agent_notes(STUDENT)["memory"] == "新结论"
 
     before = len(write_logs(store))
@@ -216,6 +217,57 @@ def test_delete_fabricated_and_other_students_ids_are_the_same_404(tmp_path):
         assert store.agent_notes(STUDENT) == before_notes
         assert client.delete(f"/api/agent-memory/{note_id}").status_code == 204
         assert store.agent_notes(STUDENT)["user"] == ""
+
+
+def test_undoing_an_edit_restores_the_original_in_place(tmp_path):
+    settings = isolated_settings(tmp_path)
+    with TestClient(create_app(settings, chat_model=FakeChat())) as client:
+        store = app_store(settings)
+        for text in ("第一条", "资料在 notes 目录", "第三条"):
+            store.apply_agent_memory(STUDENT, "add", "memory", text, None)
+        events: list[MemoryWriteItem] = []
+        store.apply_agent_memory(STUDENT, "patch", "memory", "资料在 docs 目录", "资料在 notes 目录", events=events)
+        added = write_logs(store)[1]
+        assert added["content"] == "资料在 notes 目录"
+        stale = client.delete(f"/api/agent-memory/{added['id']}")
+        assert stale.status_code == 409 and "之后又改过" in stale.json()["detail"]
+        assert client.delete(f"/api/agent-memory/{events[0]['id']}").status_code == 204
+        assert store.agent_notes(STUDENT)["memory"] == SEP.join(["第一条", "资料在 notes 目录", "第三条"])
+
+        # 原文已被重新加回来：只去掉改出来的那条，不留重复
+        store.apply_agent_memory(STUDENT, "patch", "memory", "改后的第一条", "第一条", events=events)
+        store.apply_agent_memory(STUDENT, "add", "memory", "第一条", None)
+        assert client.delete(f"/api/agent-memory/{events[1]['id']}").status_code == 204
+        assert store.agent_notes(STUDENT)["memory"] == SEP.join(["资料在 notes 目录", "第三条", "第一条"])
+
+
+def test_undoing_an_edit_that_no_longer_fits_changes_nothing(tmp_path):
+    settings = isolated_settings(tmp_path)
+    with TestClient(create_app(settings, chat_model=FakeChat())) as client:
+        store = app_store(settings)
+        original = "原文，" * 300
+        events: list[MemoryWriteItem] = []
+        store.apply_agent_memory(STUDENT, "add", "memory", original, None)
+        store.apply_agent_memory(STUDENT, "patch", "memory", "短句", original, events=events)
+        store.apply_agent_memory(STUDENT, "add", "memory", "其他，" * 500, None)
+        before = store.agent_notes(STUDENT)["memory"]
+        response = client.delete(f"/api/agent-memory/{events[0]['id']}")
+        assert response.status_code == 409 and "上限" in response.json()["detail"]
+        assert store.agent_notes(STUDENT)["memory"] == before
+        assert events[0]["id"] in {log["id"] for log in write_logs(store)}
+
+
+def test_write_logs_from_an_older_database_can_still_be_undone(tmp_path):
+    store = make_store(tmp_path)
+    events: list[MemoryWriteItem] = []
+    store.apply_agent_memory(STUDENT, "add", "memory", "旧库里的笔记", None, events=events)
+    with store.connection() as db:
+        db.execute("ALTER TABLE memory_write_log DROP COLUMN old_text")
+        db.execute("ALTER TABLE space_memory_log DROP COLUMN message_id")
+    store.initialize()
+    assert store.revoke_agent_memory(STUDENT, events[0]["id"]) is True
+    assert store.agent_notes(STUDENT)["memory"] == ""
+
 
 def test_profile_record_queues_memory_write_for_direct_user_notes(tmp_path):
     store = make_store(tmp_path)

@@ -94,8 +94,8 @@
 .footer button { display: inline-flex; justify-content: center; align-items: center; gap: 5px; min-height: 34px; padding: 6px 12px; border-radius: var(--radius-sm); font-weight: 500; }
 .cancel { color: var(--text-secondary); }
 .cancel:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
-.submit { background: var(--ink-solid); color: var(--on-ink); }
-.submit:hover:not(:disabled) { background: var(--ink-solid-hover); }
+.submit { background: var(--accent-solid); color: var(--on-accent); }
+.submit:hover:not(:disabled) { background: var(--accent-solid-hover); }
 .dialog .submit:disabled { background: var(--bg-active); color: var(--text-tertiary); opacity: 1; }
 .shortcuts { margin: 0; padding: 0 24px 16px; background: var(--bg-panel); color: var(--text-tertiary); font-size: var(--text-xs); text-align: right; }
 .error { margin: 0 20px 12px; color: var(--red); overflow-wrap: anywhere; }

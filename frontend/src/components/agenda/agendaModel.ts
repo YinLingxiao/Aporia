@@ -23,7 +23,7 @@ export type AgendaViewKey = "inbox" | "today" | "upcoming" | "week" | `space:${s
 export const VIEW_LABELS: Record<"inbox" | "today" | "upcoming" | "week", string> = {
   inbox: "待办",
   today: "今天",
-  upcoming: "预览",
+  upcoming: "接下来",
   week: "周历",
 };
 
@@ -61,7 +61,7 @@ export interface AgendaGroup {
   nodes: AgendaNode[];
   /** 节末「+ 添加任务」的默认值；缺省则不显示 */
   compose?: { scheduledDate?: string | null; subjectId?: string | null };
-  /** 没有条目时仍显示该节（预览视图的每一天） */
+  /** 没有条目时仍显示该节（「接下来」的每一天） */
   keepEmpty?: boolean;
 }
 
@@ -194,7 +194,7 @@ export interface ViewCounts {
   spaces: Map<string, number>;
 }
 
-/** 左侧导航各项的未完成数（支线计入今天/预览与所属空间） */
+/** 左侧导航各项的未完成数（支线计入今天/接下来与所属空间） */
 export function countViews(tasks: AgendaTask[], threads: AgendaThread[], today: string): ViewCounts {
   const nodes = buildNodes(tasks);
   const spaces = new Map<string, number>();
@@ -262,7 +262,7 @@ export const UPCOMING_DAYS = 14;
 
 export const dayGroupKey = (day: string) => `day:${day}`;
 
-/** 「预览」视图：逾期一节 + 从今天起连续 14 天，每天一节 */
+/** 「接下来」视图：逾期一节 + 从今天起连续 14 天，每天一节 */
 export function buildUpcomingGroups(
   tasks: AgendaTask[], threads: AgendaThread[], today: string, options?: { includeDone?: boolean },
   tx: TranslatePhrase = raw,

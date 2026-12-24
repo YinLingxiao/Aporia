@@ -227,3 +227,27 @@ test('silent wake done removes streaming messages and prevents stale start from 
     assert.equal(loads, 2);
   } finally { h.close(); }
 });
+
+test('a snapshot requested before a turn cannot remove that turn while it streams', async () => {
+  const h = controllerHarness();
+  try {
+    let answer;
+    h.api.getConversation = () => new Promise((resolve) => { answer = resolve; });
+    const loading = h.render().loadConversation('c1');
+    const sent = h.render().sendTo('c1', '我想复习');
+    start(h.requests[0], 'reply-2');
+    answer({ id: 'c1', messages: [{ id: 'old', seq: 2, role: 'assistant', status: 'complete', content: '以前的回答' }] });
+    await loading;
+    assert.deepEqual(h.render().messagesFor('c1').messages.map((item) => item.id), ['old', 'reply-2']);
+    h.requests[0].onEvent({ type: 'delta', text: '好' });
+    h.flush();
+    assert.equal(h.render().messagesFor('c1').messages[1].content, '好');
+    h.requests[0].resolve('ended');
+    await sent;
+    // With no turn in flight the server snapshot is the whole truth again.
+    const reload = h.render().loadConversation('c1');
+    answer({ id: 'c1', messages: [{ id: 'old', seq: 2, role: 'assistant', status: 'complete', content: '以前的回答' }] });
+    await reload;
+    assert.deepEqual(h.render().messagesFor('c1').messages.map((item) => item.id), ['old']);
+  } finally { h.close(); }
+});

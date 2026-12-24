@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, Upload } from "lucide-react";
 import { useI18n } from "@/components/LanguageProvider";
 import { chatApi, type SystemSkill } from "@/lib/chat/api";
-import type { CustomSkill, CustomSkillDraft, CustomSkillVersion, SkillImportPreview } from "@/lib/chat/types";
+import type { CustomSkill, CustomSkillDraft, CustomSkillVersion, SkillImportPreview, Subject } from "@/lib/chat/types";
 import { cx } from "@/lib/cx";
 import { Pills, SettingRow, SettingsGroup, SettingsSaveAction, Toggle } from "../SettingsControls";
 import styles from "../Settings.module.css";
@@ -49,7 +49,7 @@ const ROLE_LABEL: Record<CustomSkillDraft["role"], string> = {
   main: "空间主线",
 };
 
-const EMPTY_SKILL: CustomSkillDraft = { name: "", role: "thread", triggerKeywords: "", description: "", content: "" };
+const EMPTY_SKILL: CustomSkillDraft = { name: "", role: "thread", triggerKeywords: "", description: "", content: "", subjectId: null };
 const SKILL_VERSION_LABEL: Record<CustomSkillVersion["action"], string> = {
   legacy: "迁移基线",
   create: "新建技能",
@@ -89,7 +89,7 @@ function parseUploadedSkillFile(fileName: string, rawText: string): CustomSkillD
       if (key === "description") description = val;
     }
   }
-  return { name, role, triggerKeywords, description, content: body || rawText.trim() };
+  return { name, role, triggerKeywords, description, content: body || rawText.trim(), subjectId: null };
 }
 
 function SystemSkillsSection() {
@@ -235,6 +235,8 @@ export default function SkillsPane() {
   const [importPreview, setImportPreview] = useState<SkillImportPreview | null>(null);
   const importFileRef = useRef<HTMLInputElement>(null);
   const importFolderRef = useRef<HTMLInputElement>(null);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const spaceName = (id: string) => subjects.find((subject) => subject.id === id)?.name ?? tx("学习空间");
   const openSkill = customSkills.find((skill) => skill.id === openId);
   const draftDirty = composerOpen && Object.keys(EMPTY_SKILL).some((key) => {
     const field = key as keyof CustomSkillDraft;
@@ -246,6 +248,7 @@ export default function SkillsPane() {
       .listCustomSkills()
       .then(setCustomSkills)
       .catch(() => setNote(tx("读不到自定义技能列表")));
+    void chatApi.listSubjects().then(setSubjects).catch(() => undefined);
   }, [tx]);
 
   useEffect(() => {
@@ -466,9 +469,26 @@ export default function SkillsPane() {
               </label>
               <div className={styles.skillField}>
                 <span>{tx("挂载角色")}</span>
-                <Pills label={tx("挂载角色")} value={draft.role} options={SKILL_ROLES.map((item) => ({ ...item, label: tx(item.label) }))} onChange={(role) => setDraft({ ...draft, role })} />
+                {draft.subjectId
+                  ? <span className={styles.settingRowDesc}>{tx("所选空间的主对话和支线")}</span>
+                  : <Pills label={tx("挂载角色")} value={draft.role} options={SKILL_ROLES.map((item) => ({ ...item, label: tx(item.label) }))} onChange={(role) => setDraft({ ...draft, role })} />}
               </div>
             </div>
+
+            <label className={styles.skillField}>
+              <span>{tx("适用范围")}</span>
+              <select
+                className={styles.noteInput}
+                value={draft.subjectId ?? ""}
+                onChange={(e) => setDraft({ ...draft, subjectId: e.target.value || null })}
+              >
+                <option value="">{tx("通用")}</option>
+                {draft.subjectId && !subjects.some((subject) => subject.id === draft.subjectId) && (
+                  <option value={draft.subjectId}>{tx("学习空间")}</option>
+                )}
+                {subjects.map((subject) => <option key={subject.id} value={subject.id}>{subject.name}</option>)}
+              </select>
+            </label>
 
             <label className={styles.skillField}>
               <span>{tx("技能说明（可选，留空时从正文生成）")}</span>
@@ -533,7 +553,11 @@ export default function SkillsPane() {
                 <div className={styles.settingRowInfo}>
                   <p className={styles.settingRowTitle}>
                     {sk.name}
-                    <span className={styles.skillBadgeInline}>{tx(ROLE_LABEL[sk.role])}</span>
+                    {!sk.subjectId && <span className={styles.skillBadgeInline}>{tx(ROLE_LABEL[sk.role])}</span>}
+                    {sk.subjectId && (
+                      <span className={styles.skillTriggerTag} title={tx("只用于这个学习空间")}>{spaceName(sk.subjectId)}</span>
+                    )}
+                    {sk.extends && <span className={styles.skillTriggerTag}>{tx("对内置技能的补充")}</span>}
                     <span className={styles.skillTriggerTag} title={tx("技能来源")}>{tx(SKILL_SOURCE_LABEL[sk.source])}</span>
                     <span className={styles.skillTriggerTag}>{tx(sk.enabled ? "已启用" : "已停用")}</span>
                   </p>
@@ -578,6 +602,11 @@ export default function SkillsPane() {
                     </button>
                   </div>
                   <pre className={styles.skillContentFull}>{sk.content}</pre>
+                  <p className={styles.settingRowDesc}>
+                    {sk.lastUsedAt
+                      ? tx("用过 {count} 次，最近一次 {date}", { count: sk.useCount, date: new Date(sk.lastUsedAt).toLocaleDateString(lang) })
+                      : tx("还没有用过")}
+                  </p>
                   <h3 className={styles.systemSkillGroupTitle}>{tx("历史版本")}</h3>
                   {historyError ? <p role="status" className={styles.emptyLine}>{tx("读不到技能历史")}</p>
                     : !versions ? <p className={styles.emptyLine}>{tx("正在读取技能历史…")}</p>
@@ -587,7 +616,7 @@ export default function SkillsPane() {
                           {tx(SKILL_VERSION_LABEL[version.action])} · {new Date(version.createdAt).toLocaleString(lang)}
                         </summary>
                         <p className={styles.settingRowDesc}>
-                          {version.snapshot.name} · {tx(ROLE_LABEL[version.snapshot.role])} · {tx(version.snapshot.enabled ? "已启用" : "已停用")}
+                          {version.snapshot.name} · {!sk.subjectId && `${tx(ROLE_LABEL[version.snapshot.role])} · `}{tx(version.snapshot.enabled ? "已启用" : "已停用")}
                         </p>
                         {version.snapshot.description && <p className={styles.settingRowDesc}>{version.snapshot.description}</p>}
                         {version.snapshot.triggerKeywords && (

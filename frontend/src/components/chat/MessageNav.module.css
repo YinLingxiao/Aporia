@@ -75,8 +75,8 @@
   box-shadow: var(--shadow-popover); /* taste-skill-ignore */
   cursor: pointer;
   transform: translateY(-50%);
-  transition: top 140ms var(--ease-out);
-  animation: nav-card-in 140ms var(--ease-out);
+  transition: top var(--t-hover) var(--ease-out);
+  animation: nav-card-in var(--t-hover) var(--ease-out);
 }
 
 .cardMeta {

@@ -55,16 +55,6 @@
 
 .check {
   flex-shrink: 0;
-  width: 13px;
-  height: 13px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.check:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: 1px;
 }
 
 .menuAnchor {
@@ -124,7 +114,7 @@
 .warning {
   margin: 8px 0 0;
   color: var(--red);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: 1.6;
 }
 

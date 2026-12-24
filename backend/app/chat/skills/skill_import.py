@@ -75,8 +75,9 @@ def preview_open_tools(*, documents: bool) -> set[str]:
     from app.agent_tools import DEFINITIONS
     from app.agent_tools.cheatsheet_tool import TOOL_NAME as cheatsheet
     from app.agent_tools.documents import NAMES as document_tools
+    from app.agent_tools.study import NAMES as assistant_tools
 
-    unavailable = CONDITIONAL_TOOLS | {cheatsheet}
+    unavailable = CONDITIONAL_TOOLS | {cheatsheet} | assistant_tools
     if not documents:
         unavailable |= document_tools
     return {tool["function"]["name"] for tool in DEFINITIONS} - unavailable

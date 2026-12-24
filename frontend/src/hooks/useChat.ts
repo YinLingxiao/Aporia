@@ -9,7 +9,7 @@ import { PLAN_EVENT, type PlanEventDetail } from "@/lib/chat/plan";
 import { toQuote } from "@/lib/chat/quote";
 import type { ChatMode } from "@/lib/chat/modes";
 import type {
-  ChatMessage, ContextSummary, Conversation, ConversationSummary, LearnerMemory, LearnerMemoryStatus, SpaceInput, SpaceMaterialDisposition, StreamEvent, Subject,
+  ChatMessage, ContextSummary, Conversation, ConversationSummary, LateSkillWrite, LearnerMemory, LearnerMemoryStatus, SpaceInput, SpaceMaterialDisposition, StreamEvent, StudySuggestion, Subject,
 } from "@/lib/chat/types";
 import { MEMORY_CHANGED_EVENT } from "@/components/chat/widgets/memoryContext";
 import { splitDraftImages } from "@/components/chat/widgets/visionData";
@@ -85,6 +85,7 @@ export function useChat(notify: Notify, userId: string) {
   const activeKey = `${userId}:${ACTIVE_KEY_BASE}`;
   const draftsKey = `${userId}:${DRAFTS_KEY_BASE}`;
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [assistantConversation, setAssistantConversation] = useState<ConversationSummary | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<ApiError | null>(null);
   const [activeId, setActiveIdState] = useState<string | null>(null);
@@ -118,6 +119,8 @@ export function useChat(notify: Notify, userId: string) {
   const sending = useRef(new Set<string>());
   const conversationsRef = useRef(conversations);
   conversationsRef.current = conversations;
+  const assistantRef = useRef(assistantConversation);
+  assistantRef.current = assistantConversation;
   const assignedRef = useRef(assignedModels);
   assignedRef.current = assignedModels;
 
@@ -153,6 +156,13 @@ export function useChat(notify: Notify, userId: string) {
 
   const upsertSummary = useCallback((summary: ConversationSummary | null, keepNewer = false) => {
     if (!summary) return;
+    if (summary.kind === "assistant") {
+      setAssistantConversation((current) => {
+        if (keepNewer && current && current.updatedAt > summary.updatedAt) return current;
+        return summary;
+      });
+      return;
+    }
     setConversations((items) => {
       if (keepNewer) {
         const existing = items.find((item) => item.id === summary.id);
@@ -169,30 +179,45 @@ export function useChat(notify: Notify, userId: string) {
     });
   }, []);
 
+  /** 复盘在回复结束后才写下的做法；没打开过的对话不用管，打开时会读到 */
+  const addSkillWrites = useCallback((writes: LateSkillWrite[]) => {
+    setThreads((all) => writes.reduce((threads, { conversationId, messageId, write }) => {
+      const thread = threads[conversationId];
+      if (!thread) return threads;
+      return { ...threads, [conversationId]: { ...thread, messages: thread.messages.map((message) => (
+        message.id !== messageId || message.skillWrites?.some((item) => item.id === write.id) ? message
+          : { ...message, skillWrites: [...message.skillWrites ?? [], write] })) } };
+    }, all));
+  }, []);
+
   const putConversation = useCallback((conversation: Conversation) => {
     const { messages, contextSummary, ...summary } = conversation;
     upsertSummary(summary);
+    const lastSeq = messages.at(-1)?.seq ?? 0;
     setThreads((all) => ({ ...all, [conversation.id]: {
       contextSummary: (all[conversation.id]?.contextSummary?.upToSeq ?? 0) > (contextSummary?.upToSeq ?? 0)
         ? all[conversation.id]?.contextSummary : contextSummary,
-      messages: messages.map((message) => {
+      messages: [...messages.map((message) => {
         const local = all[conversation.id]?.messages.find((item) => item.id === message.id);
         // A slower snapshot must not rewind tokens already delivered by the live stream.
         return streamsRef.current[conversation.id] && local?.status === "streaming" && message.status === "streaming"
           ? { ...message, content: local.content, reasoning: local.reasoning,
             toolContextSummary: (local.toolContextSummary?.length ?? 0) > (message.toolContextSummary?.length ?? 0)
               ? local.toolContextSummary : message.toolContextSummary } : message;
-      }), loading: false, error: null,
+      // Nor may a snapshot requested before a turn started remove that turn while it is streaming.
+      }), ...(streamsRef.current[conversation.id]
+        ? (all[conversation.id]?.messages ?? []).filter((item) => item.seq > lastSeq) : [])], loading: false, error: null,
     } }));
   }, [upsertSummary]);
 
   const modelKeyFor = useCallback((id: string | null, fallback: string | null = null) => {
     if (!id) return pendingModelKey;
     if (Object.prototype.hasOwnProperty.call(assignedModels, id)) return assignedModels[id];
+    if (assistantConversation?.id === id) return assistantConversation.modelKey;
     const found = conversations.find((item) => item.id === id);
     if (found) return found.modelKey;
     return fallback;
-  }, [assignedModels, conversations, pendingModelKey]);
+  }, [assignedModels, assistantConversation, conversations, pendingModelKey]);
 
   const setConversationModel = useCallback(async (id: string | null, modelKey: string | null) => {
     if (!id) {
@@ -200,7 +225,8 @@ export function useChat(notify: Notify, userId: string) {
       setPendingModelKey(modelKey);
       return true;
     }
-    const found = conversationsRef.current.find((item) => item.id === id);
+    const found = (assistantRef.current?.id === id ? assistantRef.current : null)
+      ?? conversationsRef.current.find((item) => item.id === id);
     const known = Boolean(found) || Object.prototype.hasOwnProperty.call(assignedRef.current, id);
     const current = found
       ? found.modelKey
@@ -209,6 +235,7 @@ export function useChat(notify: Notify, userId: string) {
     try {
       const saved = await chatApi.setConversationModel(id, modelKey);
       setAssignedModels((all) => ({ ...all, [id]: saved.modelKey }));
+      setAssistantConversation((prev) => (prev && prev.id === id ? { ...prev, modelKey: saved.modelKey } : prev));
       setConversations((items) => items.map((item) => (item.id === id ? { ...item, modelKey: saved.modelKey } : item)));
       return true;
     } catch (error) {
@@ -235,9 +262,12 @@ export function useChat(notify: Notify, userId: string) {
       refreshedUploads.current.add(event);
     }
     try {
-      setSubjects(await chatApi.listSubjects());
+      const items = await chatApi.listSubjects();
+      setSubjects(items);
+      return items;
     } catch {
       // The sidebar keeps the last known list; conversations still work without it.
+      return null;
     }
   }, []);
 
@@ -319,6 +349,32 @@ export function useChat(notify: Notify, userId: string) {
     setFollows((all) => ({ ...all, [id]: (all[id] ?? 0) + 1 }));
     void loadConversation(id);
   }, [loadConversation, setActiveId, setMode]);
+
+  const openAssistant = useCallback(async (shouldActivate?: () => boolean) => {
+    setSendFailure(null);
+    setMode(null);
+    const known = assistantRef.current?.id ?? null;
+    if (known) {
+      setActiveId(known);
+      setFollows((all) => ({ ...all, [known]: (all[known] ?? 0) + 1 }));
+    }
+    const conversation = await chatApi.getAssistant();
+    putConversation(conversation);
+    if (conversation.id !== known && (!shouldActivate || shouldActivate())) {
+      setActiveId(conversation.id);
+      setFollows((all) => ({ ...all, [conversation.id]: (all[conversation.id] ?? 0) + 1 }));
+    }
+    return conversation;
+  }, [putConversation, setActiveId, setMode]);
+
+  const patchStudySuggestions = useCallback((conversationId: string, messageId: string, next: StudySuggestion[]) => {
+    patchMessages(conversationId, (messages) => messages.map((message) => (
+      // Two suggestions scheduled at once can answer out of order: never undo one that is already scheduled.
+      message.id === messageId ? { ...message, studySuggestions: next.map((item) => (item.taskId ? item : {
+        ...item, taskId: message.studySuggestions.find((known) => known.id === item.id)?.taskId ?? null,
+      })) } : message
+    )));
+  }, [patchMessages]);
 
   // 首次加载：题目、会话列表、记忆；恢复刷新前打开的会话
   useEffect(() => {
@@ -543,6 +599,9 @@ export function useChat(notify: Notify, userId: string) {
             const toolCalls = current ? m.toolCalls.map((call) => (call.id === event.id ? next : call)) : [...m.toolCalls, next];
             return { ...m, pendingApproval: null, toolCalls };
           }));
+          break;
+        case "tasks":
+          patchMessages(id, (messages) => messages.map((m) => (m.id === assistantId ? { ...m, taskList: event.taskList } : m)));
           break;
         case "plan":
           window.dispatchEvent(new CustomEvent<PlanEventDetail>(PLAN_EVENT, { detail: { conversationId: id, plan: event.plan } }));
@@ -941,14 +1000,16 @@ export function useChat(notify: Notify, userId: string) {
   }, [activeId, endStream, loadConversation]);
 
   const activeConversation = useMemo(
-    () => conversations.find((item) => item.id === activeId) ?? null,
-    [conversations, activeId],
+    () => (activeId && assistantConversation?.id === activeId
+      ? assistantConversation
+      : conversations.find((item) => item.id === activeId) ?? null),
+    [assistantConversation, conversations, activeId],
   );
   const activeStream = activeId ? streams[activeId] ?? null : null;
 
   return {
     subjects, loadSubjects, createSubject, updateSubject, deleteSubject, draftSubjectId, moveConversation, threadDispatch,
-    conversations, listLoading, listError, refreshList,
+    conversations, assistantConversation, listLoading, listError, refreshList,
     activeId, activeConversation, activeThread: activeThread ?? null, restored,
     streams, activeStream, creating, mode, setMode,
     draft: drafts[draftKey] ?? "", draftKey, setDraft,
@@ -957,13 +1018,14 @@ export function useChat(notify: Notify, userId: string) {
     quoteFor: (key: string) => quotes[key] ?? "",
     setQuoteFor, clearQuote,
     streamFor: (id: string | null) => (id ? streams[id] ?? null : null),
+    addSkillWrites,
     messagesFor: (id: string | null) => (id ? threads[id] ?? null : null),
     followNonceFor: (id: string | null) => (id ? follows[id] ?? 0 : 0),
     sendFailure, dismissSendFailure: () => setSendFailure(null),
     problems,
     memories, memoriesLoading, memoriesError, loadMemories, updateMemory, deleteMemory, decideTool,
     pendingModelKey, modelKeyFor, setConversationModel,
-    newChat, ensureUploadConversation, discardDraftConversation, openConversation, loadConversation, sendMessage, sendTo, reviseTo, regenerate, stop, startExercise, startExerciseOn,
+    newChat, ensureUploadConversation, discardDraftConversation, openConversation, openAssistant, patchStudySuggestions, loadConversation, sendMessage, sendTo, reviseTo, regenerate, stop, startExercise, startExerciseOn,
     renameConversation, deleteConversation,
   };
 }

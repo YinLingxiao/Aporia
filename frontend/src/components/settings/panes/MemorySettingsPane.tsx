@@ -15,6 +15,8 @@ import type { AgentNotesView, LearnerMemory, MemoryPromotion, Subject } from "@/
 import { cx } from "@/lib/cx";
 import { MemoryFileTools } from "../MemoryFileTools";
 import { SettingsGroup } from "../SettingsControls";
+import { LearnedMethods } from "../LearnedMethods";
+import { TopicPoints } from "../TopicPoints";
 import styles from "../MemorySettingsPane.module.css";
 import settingsStyles from "../Settings.module.css";
 
@@ -47,20 +49,13 @@ function fullDate(iso: string | null, tx: Tx): string {
   return tx("{year}年{month}月{day}日", { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() });
 }
 
-function stateLabel(state: MemoryState, tx: Tx): string {
-  if (state === "mastered") return tx("已掌握");
-  if (state === "improving") return tx("改善中");
-  return tx("待巩固");
-}
-
 const isTopic = (row: MemoryRow): row is TopicRow => row.id.startsWith("topic:");
 const promotionRowId = (id: string) => `promotion:${id}` as const;
 
-export function MemorySettingsPane({ aboutExtra, preferencesExtra, goalsExtra, review }: {
+export function MemorySettingsPane({ aboutExtra, preferencesExtra, goalsExtra }: {
   aboutExtra?: ReactNode;
   preferencesExtra?: ReactNode;
   goalsExtra?: ReactNode;
-  review?: ReactNode;
 } = {}) {
   const { t, tx } = useI18n();
   const [openId, setOpenId] = useState<MemoryGroupId | null>(null);
@@ -143,16 +138,18 @@ export function MemorySettingsPane({ aboutExtra, preferencesExtra, goalsExtra, r
     return tx("路径与约定");
   };
 
-  const summaryOf = (row: MemoryRow): string => {
-    if (!isTopic(row)) return row.details.join(" · ") || tx("还没有内容，和 AI 聊几轮会慢慢记下来。");
+  const countsOf = (row: TopicRow): string[] => {
     const count = (state: MemoryState) => row.points.filter((point) => point.state === state).length;
-    const parts = [
+    return [
       count("review") ? tx("{count} 个待巩固", { count: count("review") }) : "",
       count("improving") ? tx("{count} 个改善中", { count: count("improving") }) : "",
       count("mastered") ? tx("{count} 个已掌握", { count: count("mastered") }) : "",
     ].filter(Boolean);
-    return [...parts, ...row.details.slice(0, 3)].join(" · ");
   };
+
+  const summaryOf = (row: MemoryRow): string => isTopic(row)
+    ? [...countsOf(row), ...row.details.slice(0, 3)].join(" · ")
+    : row.details.join(" · ") || tx("还没有内容，和 AI 聊几轮会慢慢记下来。");
 
   const saveApproval = async (next: boolean) => {
     setApproval(next);
@@ -264,9 +261,7 @@ export function MemorySettingsPane({ aboutExtra, preferencesExtra, goalsExtra, r
     <ul className={styles.rows}>{list.map(renderRow)}</ul>
   );
 
-  const detailItems = (row: MemoryRow): string[] => isTopic(row)
-    ? row.points.map((point) => `${point.topic}：${point.summary}（${stateLabel(point.state, tx)}）`)
-    : row.details;
+  const memoryById = new Map(learnerMemories.map((memory) => [memory.id, memory]));
 
   return (
     <div className={settingsStyles.pageGroups}>
@@ -300,7 +295,7 @@ export function MemorySettingsPane({ aboutExtra, preferencesExtra, goalsExtra, r
                 <dt>{tx("最近更新")}</dt>
                 <dd>{fullDate(open.updatedAt, tx)}</dd>
                 <dt>{tx("概要")}</dt>
-                <dd>{summaryOf(open)}</dd>
+                <dd>{isTopic(open) ? countsOf(open).join(" · ") : summaryOf(open)}</dd>
                 {openPromotion && (
                   <>
                     <dt>{tx("来源空间")}</dt>
@@ -309,17 +304,20 @@ export function MemorySettingsPane({ aboutExtra, preferencesExtra, goalsExtra, r
                   </>
                 )}
                 {/* 只有一条时概要就是全部内容，不再重复一遍 */}
-                {(isTopic(open) ? open.points.length > 0 : open.details.length > 1) && (
+                {!isTopic(open) && open.details.length > 1 && (
                   <>
                     <dt>{tx("详情")}</dt>
                     <dd>
                       <ul className={styles.details}>
-                        {detailItems(open).map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}
+                        {open.details.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}
                       </ul>
                     </dd>
                   </>
                 )}
               </dl>
+              {isTopic(open) && (
+                <TopicPoints memories={open.points.flatMap((point) => memoryById.get(point.id) ?? [])} />
+              )}
               {open.id === "profile" && <p className={styles.hint}>{tx("称呼在「个人资料」里修改，删除时会保留。")}</p>}
             </div>
           ) : (
@@ -388,16 +386,11 @@ export function MemorySettingsPane({ aboutExtra, preferencesExtra, goalsExtra, r
       <SettingsGroup id="preferences">
         {!loading && renderRows(rows.about.filter((row) => row.id === "preferences"))}
         {preferencesExtra}
+        <LearnedMethods subjects={subjects} />
       </SettingsGroup>
       <SettingsGroup id="goals">
         {!loading && renderRows([...rows.about.filter((row) => row.id === "goals"), ...rows.topics, ...rows.promotions])}
         {goalsExtra}
-        {review && (
-          <details open className={settingsStyles.subgroup} data-settings-group="review">
-            <summary>{tx("复盘与证据")}</summary>
-            {review}
-          </details>
-        )}
       </SettingsGroup>
     </div>
   );

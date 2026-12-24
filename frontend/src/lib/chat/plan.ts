@@ -21,6 +21,8 @@ export interface PlanStep {
 
 export interface LearningPlan {
   conversationId: string;
+  /** 计划归哪段对话管。支线对应主线计划里的一步时，两边是同一份，这里是主线的 id */
+  ownerId: string;
   version: number;
   steps: PlanStep[];
   completedAt: string | null;
@@ -56,8 +58,10 @@ function str(value: unknown): string | null {
 export function mapPlan(data: Wire, conversationId = ""): LearningPlan {
   return {
     conversationId: String(data?.conversation_id ?? conversationId),
+    ownerId: String(data?.conversation_id ?? conversationId),
     version: typeof data?.version === "number" ? data.version : 0,
-    steps: Array.isArray(data?.steps) ? data.steps.map((step: Wire): PlanStep => ({
+    // 联网研究的进度显示在那条回复自己的任务清单里，不算学习计划
+    steps: Array.isArray(data?.steps) ? data.steps.filter((step: Wire) => !String(step?.id).startsWith("research-")).map((step: Wire): PlanStep => ({
       id: String(step.id),
       title: String(step.title ?? ""),
       status: status(step.status),
@@ -104,7 +108,7 @@ export const planApi = {
       method: "DELETE",
     }), conversationId);
   },
-  async clear(conversationId: string): Promise<void> {
-    await request<void>(API_BASE_URL, base(conversationId), { method: "DELETE" });
+  async clear(conversationId: string): Promise<LearningPlan> {
+    return mapPlan(await request<Wire>(API_BASE_URL, base(conversationId), { method: "DELETE" }), conversationId);
   },
 };

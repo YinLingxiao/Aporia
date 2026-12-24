@@ -69,6 +69,7 @@ test('first-run coachmark text and accessible name agree with the registered sho
     const states = ['spotlight', { top: 100, left: 10 }, false];
     const { CoachmarkHost } = load('components/onboarding/Coachmark.tsx', {
       '@/hooks/useQuickShortcut': { useQuickShortcut: () => shortcut },
+      '@/hooks/useDismissablePanel': { popupOpen: () => false },
       react: { ...React, useState: () => [states.shift(), () => {}] },
     });
     const html = renderToStaticMarkup(React.createElement(CoachmarkHost, { userId: 'test', enabled: true }));

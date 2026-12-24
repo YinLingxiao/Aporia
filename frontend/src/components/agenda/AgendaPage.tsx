@@ -69,6 +69,7 @@ export function AgendaPage(props: AgendaPageProps) {
   const notifyError = useCallback((title: string) => onNotify({ tone: "error", title }), [onNotify]);
   const agenda = useAgenda(notifyError);
   const { tasks, threads, today, update, create, remove } = agenda;
+  const subjectColors = useMemo(() => Object.fromEntries(props.subjects.map((subject) => [subject.id, subject.color])), [props.subjects]);
 
   const [view, setViewState] = useState<AgendaViewKey>("upcoming");
   const list = useListState();
@@ -130,7 +131,7 @@ export function AgendaPage(props: AgendaPageProps) {
 
   const spaceId = spaceIdOf(view);
   const space = spaceId ? props.subjects.find((subject) => subject.id === spaceId) ?? null : null;
-  // 选中的空间被删除后回到「预览」
+  // 选中的空间被删除后回到「接下来」
   useEffect(() => {
     if (spaceId && props.subjects.length > 0 && !space) setView("upcoming");
   }, [spaceId, space, props.subjects.length, setView]);
@@ -379,6 +380,7 @@ export function AgendaPage(props: AgendaPageProps) {
         tasks={tasks}
         threads={threads}
         today={today}
+        subjectColors={subjectColors}
         onWeekChange={setWeekStart}
         onSelectTask={(id) => { setSelectedKey(taskKey(id)); setInspectedId(id); }}
         onSelectThread={(id) => props.onOpenThread(id, threads.find((thread) => thread.threadId === id)?.subjectId ?? null)}

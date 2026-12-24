@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BrandLockup } from "@/components/Brand";
+import { BrandLockup, BrandMark } from "@/components/Brand";
 import {
-  ArrowLeftRight, ChevronRight, CircleAlert, Dumbbell, FileText, Folder,
-  Mic, PanelLeftOpen, RotateCcw, X,
+  ChevronRight, CircleAlert, Folder,
+  PanelLeftOpen, RotateCcw, X,
 } from "lucide-react";
 import { useChat } from "@/hooks/useChat";
+import { useDismissablePanel } from "@/hooks/useDismissablePanel";
+import { useSkillWrites } from "@/hooks/useSkillWrites";
 import { useQuickShortcut } from "@/hooks/useQuickShortcut";
 import { uploadQueue } from "@/hooks/useUploads";
 import { useI18n } from "@/components/LanguageProvider";
@@ -14,17 +16,19 @@ import type { HealthState } from "@/lib/types";
 import { getAIConfig, testAIConfig, type AIConfigStatus } from "@/lib/api/ai-config";
 import { API_BASE_URL, DATA_SOURCE } from "@/lib/config";
 import { cx } from "@/lib/cx";
+import { toApiError } from "@/lib/api/errors";
 import { errorText } from "@/lib/i18n/errors";
 import type { Translate } from "@/lib/i18n";
 import type { Problem } from "@/lib/types";
 import { chatApi } from "@/lib/chat/api";
 import { whenOutlineReady } from "@/lib/chat/spaceOutline";
-import type { SpaceInput, SpaceMaterialDisposition, Subject } from "@/lib/chat/types";
+import type { SpaceInput, SpaceMaterialDisposition, StudySuggestion, Subject } from "@/lib/chat/types";
 import type { AuthUser } from "@/lib/api/auth";
 import { applyAppearance, readAppearance } from "@/lib/appearance";
 import { useAuth } from "../auth/useAuth";
 import { MaterialLibrary } from "../MaterialLibrary";
 import { MaterialPreviewPanel } from "../MaterialPreviewPanel";
+import { AssistantIntro } from "./AssistantIntro";
 import type { CitationOpenRequest } from "./Markdown";
 import type { ModelSignal, ModelTestResult } from "../settings/ModelAccessCard";
 import { DesktopBridge } from "../desktop/DesktopBridge";
@@ -56,8 +60,12 @@ import { TodayPanel } from "../home/TodayPanel";
 import todayStyles from "../home/TodayPanel.module.css";
 import previewStyles from "../MaterialPreviewPanel.module.css";
 import styles from "./ChatApp.module.css";
+import { useLeaving } from "@/hooks/useLeaving";
+import { Leave } from "@/components/ui/Leave";
 
 const NARROW = "(max-width: 860px)";
+/** 侧栏、主线、右侧面板三栏并排至少要这么宽，再窄就先收起侧栏 */
+const THREE_COLUMNS = "(min-width: 1080px)";
 function viewKey(userId: string) {
   return `${userId}:knowgap.chat.view.v1:${API_BASE_URL}`;
 }
@@ -69,27 +77,21 @@ function sidebarModeKey(userId: string) {
 function readSidebarMode(userId: string): SidebarMode | null {
   try {
     const saved = localStorage.getItem(sidebarModeKey(userId));
-    return saved === "learn" || saved === "chat" ? saved : null;
+    return saved === "learn" || saved === "chat" || saved === "assistant" ? saved : null;
   } catch {
     return null;
   }
 }
 
-const STARTERS = [
-  { icon: ArrowLeftRight, label: "对比着学", hint: "对比迁移学习", color: "#f43f5e", text: "我之前学过 [某基础]，请用对比迁移的方式帮我理解当前概念，并列出异同点：" },
-  { icon: Mic, label: "讲给 AI 听", hint: "费曼反转自测", color: "#3b82f6", text: "我想用费曼学习法自测：请你扮演有疑惑的同桌听我讲，并在我讲漏边界条件时追问我：" },
-  { icon: Dumbbell, label: "找真题练手", hint: "联网搜真题练习", color: "#10b981", text: "请帮我搜几道关于「在此填写知识点」的经典真题或母题来练手：" },
-  { icon: FileText, label: "动手写代码", hint: "编程代码实验台", color: "#f59e0b", text: "请先讲清「在此填写编程/算法概念」的核心原理，然后给我一个带 TODO 挖空的 `code_playground` 代码实验台让我动手补全并运行：" },
-];
-
-/** 主区域显示什么：对话、学习空间总览、某个学习空间，或通用资料 */
-type View = { type: "chat" } | { type: "learn" } | { type: "subject"; id: string } | { type: "materials" } | { type: "spaces" } | { type: "agenda" };
+/** 主区域显示什么：对话、助理、学习空间总览、某个学习空间，或通用资料 */
+type View = { type: "chat" } | { type: "assistant" } | { type: "learn" } | { type: "subject"; id: string } | { type: "materials" } | { type: "spaces" } | { type: "agenda" };
 
 function readView(userId: string): View {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(viewKey(userId)) ?? "null");
     if (parsed && typeof parsed === "object" && "type" in parsed) {
       if (parsed.type === "subject" && "id" in parsed && typeof parsed.id === "string") return { type: "subject", id: parsed.id };
+      if (parsed.type === "assistant") return { type: "assistant" };
       if (parsed.type === "materials") return { type: "materials" };
       if (parsed.type === "spaces") return { type: "spaces" };
       if (parsed.type === "agenda") return { type: "agenda" };
@@ -137,7 +139,13 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   }), [push, t]);
   const [narrow, setNarrow] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [roomy, setRoomy] = useState(true);
+  const [panelDocked, setPanelDocked] = useState(false);
+  /** 侧栏是因为窗口不够宽被自动收起的：有地方了要还原，用户自己收起的不动 */
+  const autoHidden = useRef(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const memoryPanelRef = useRef<HTMLElement>(null);
+  useDismissablePanel(memoryOpen, memoryPanelRef, () => setMemoryOpen(false));
   const [memoryFocus, setMemoryFocus] = useState<string[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
@@ -156,6 +164,18 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     return () => window.removeEventListener(OPEN_SETTINGS_EVENT, onOpen);
   }, [openSettings]);
   const [view, setViewState] = useState<View>({ type: "chat" });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const [assistantLoading, setAssistantLoading] = useState(false);
+  const [assistantError, setAssistantError] = useState("");
+  const assistantMountedRef = useRef(true);
+  useEffect(() => {
+    assistantMountedRef.current = true;
+    return () => { assistantMountedRef.current = false; };
+  }, []);
+  const assistantAttemptedRef = useRef(false);
+  const assistantRequest = useRef(0);
+  const starterBusy = useRef(false);
   const [citationPreview, setCitationPreview] = useState<{ conversationId: string; request: CitationOpenRequest } | null>(null);
   const [sidebarMode, setSidebarModeState] = useState<SidebarMode>("chat");
   const [spaceDialog, setSpaceDialog] = useState<null | { editId?: string; tab?: SpaceSettingsTab }>(null);
@@ -185,6 +205,28 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     query.addEventListener("change", apply);
     return () => query.removeEventListener("change", apply);
   }, []);
+
+  useEffect(() => {
+    const query = window.matchMedia(THREE_COLUMNS);
+    const apply = () => setRoomy(query.matches);
+    apply();
+    query.addEventListener("change", apply);
+    return () => query.removeEventListener("change", apply);
+  }, []);
+
+  const crowded = !narrow && !roomy && panelDocked;
+  useEffect(() => {
+    // 只在变挤、变宽的那一下动侧栏，中途用户手动展开或收起都算数
+    if (crowded) {
+      setSidebarOpen((open) => {
+        autoHidden.current = open;
+        return false;
+      });
+    } else if (autoHidden.current) {
+      autoHidden.current = false;
+      setSidebarOpen(true);
+    }
+  }, [crowded]);
 
   useEffect(() => {
     applyAppearance(readAppearance(user.id));
@@ -276,15 +318,58 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   const setView = useCallback((next: View) => {
     setCitationPreview(null);
     setViewState(next);
-    // 打开空间页时切到学习模式，回到对话时切回对话模式；资料/日程是公共入口，保持当前模式
+    // 侧栏模式跟着主区域走；资料/日程是公共入口，保持当前模式
     if (next.type === "learn" || next.type === "subject" || next.type === "spaces") setSidebarMode("learn");
-    else if (next.type === "chat") setSidebarMode("chat");
+    else if (next.type === "chat" || next.type === "assistant") setSidebarMode(next.type);
     try {
       localStorage.setItem(viewKey(user.id), JSON.stringify(next));
     } catch { /* per-viewer convenience only */ }
   }, [setSidebarMode, user.id]);
 
-  const { openConversation } = chat;
+  const { openConversation, openAssistant: fetchAssistant } = chat;
+  const loadAssistant = useCallback(async () => {
+    const request = ++assistantRequest.current;
+    const current = () => assistantMountedRef.current && assistantRequest.current === request;
+    setAssistantLoading(true);
+    setAssistantError("");
+    try {
+      await fetchAssistant(() => assistantMountedRef.current && viewRef.current.type === "assistant");
+    } catch (error) {
+      if (current()) setAssistantError(errorText(toApiError(error), t, lang));
+    } finally {
+      if (current()) setAssistantLoading(false);
+    }
+  }, [fetchAssistant, lang, t]);
+
+  const openAssistant = useCallback(() => {
+    assistantAttemptedRef.current = true;
+    setView({ type: "assistant" });
+    closeOverlays();
+    void loadAssistant();
+  }, [closeOverlays, loadAssistant, setView]);
+
+  const handleReviewSuggestion = useCallback(async (item: StudySuggestion) => {
+    const prompt = tx("我想复习「{topic}」，先出一道小题看看我卡在哪", { topic: item.topic });
+    const inList = (list: Subject[] | null | undefined) => list?.find((s) => s.id === item.subjectId);
+    // 刚启动时空间列表可能还没到，先确认一次，别误当成空间已删除
+    const subject = item.subjectId ? inList(chat.subjects) ?? inList(await chat.loadSubjects()) : null;
+    if (subject?.mainConversationId) {
+      // 窄屏上次打开的面板会盖住主线，先收起
+      if (narrow) rememberSpacePanel(subject.id, null);
+      setView({ type: "subject", id: subject.id });
+      closeOverlays();
+      chat.openConversation(subject.mainConversationId);
+      // 发送失败时把这句话留在输入框里，「重试」才有内容可发
+      if (!await chat.sendTo(subject.mainConversationId, prompt)) chat.setDraftFor(subject.mainConversationId, prompt);
+      return;
+    }
+    setView({ type: "chat" });
+    chat.newChat();
+    chat.setDraftFor("new", prompt);
+    closeOverlays();
+    window.setTimeout(() => document.getElementById(COMPOSER_ID)?.focus(), 0);
+  }, [chat, closeOverlays, narrow, setView, tx]);
+
   const openSpace = useCallback((id: string) => {
     setView({ type: "subject", id });
   }, [setView]);
@@ -296,7 +381,15 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   }
 
   function handleSidebarModeChange(next: SidebarMode) {
-    if (next === sidebarMode) return;
+    if (next === "assistant") {
+      if (view.type !== "assistant") openAssistant();
+      return;
+    }
+    // 在日程、资料页时再点原来那项：回到那一栏，正在看的对话和草稿都不动
+    if (next === sidebarMode && next === "chat") {
+      setView({ type: "chat" });
+      return;
+    }
     if (next === "chat") startNewChat();
     else setView({ type: "learn" });
   }
@@ -305,10 +398,23 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     const saved = readView(user.id);
     if (saved.type !== "chat") setViewState(saved);
     const savedMode = readSidebarMode(user.id);
-    setSidebarModeState(saved.type === "learn" ? "learn"
+    setSidebarModeState(saved.type === "learn" || saved.type === "assistant" ? saved.type
       : savedMode ?? (saved.type === "subject" || saved.type === "spaces" ? "learn" : "chat"));
     setViewRestored(true);
   }, [user.id]);
+
+  // 助理会成为当前对话；从日程、资料等页面返回聊天时，要回到助理页，不能按普通对话打开
+  const activeIsAssistant = chat.activeConversation?.kind === "assistant";
+  useEffect(() => {
+    if (viewRestored && view.type === "chat" && activeIsAssistant) setView({ type: "assistant" });
+  }, [activeIsAssistant, setView, view.type, viewRestored]);
+
+  useEffect(() => {
+    if (!viewRestored || gate !== "app" || view.type !== "assistant") return;
+    if (chat.assistantConversation || assistantLoading || assistantAttemptedRef.current) return;
+    assistantAttemptedRef.current = true;
+    void loadAssistant();
+  }, [assistantLoading, chat.assistantConversation, gate, loadAssistant, view.type, viewRestored]);
 
   useEffect(() => {
     const mark = () => localStorage.setItem(cheatsheetSeenKey(user.id), "1");
@@ -316,10 +422,13 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     return () => window.removeEventListener(CHEATSHEET_OPENED_EVENT, mark);
   }, [user.id]);
 
+  /** 首次对话：接着欢迎页往下聊，也用气泡 */
+  const [interviewId, setInterviewId] = useState<string | null>(null);
   const checkOnboarding = useCallback(async () => {
     setWelcomeError("");
     try {
       const status = await chatApi.onboardingStatus();
+      setInterviewId(status.conversationId);
       setGate(status.status === "not_started" ? "welcome" : "app");
     } catch {
       setWelcomeError(tx("无法读取学习进度，请检查后端是否启动，然后重试。"));
@@ -345,6 +454,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     setWelcomeError("");
     try {
       const started = await chatApi.startOnboarding(restart);
+      setInterviewId(started.conversationId);
       await chat.refreshList();
       setView({ type: "chat" });
       setGate("app");
@@ -400,8 +510,6 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setMemoryOpen(false);
-        setCitationPreview(null);
         if (narrow) setSidebarOpen(false);
         return;
       }
@@ -425,6 +533,11 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     [chat.subjects],
   );
   const settingsSubject = spaceDialog?.editId ? chat.subjects.find((item) => item.id === spaceDialog.editId) ?? null : null;
+  const settingsExit = useLeaving(settingsOpen);
+  const memoryExit = useLeaving(memoryOpen);
+  const createSpaceExit = useLeaving(spaceDialog && !spaceDialog.editId);
+  const spaceSettingsExit = useLeaving(settingsSubject && { subject: settingsSubject, tab: spaceDialog?.tab });
+  const spaceSettings = spaceSettingsExit.value?.subject;
   const conversationTitles = useMemo(
     () => Object.fromEntries(chat.conversations.map((item) => [item.id, item.title])),
     [chat.conversations],
@@ -439,18 +552,6 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
       .sort((a, b) => (b.progress.lastStudiedAt ?? b.updatedAt).localeCompare(a.progress.lastStudiedAt ?? a.updatedAt))
       .slice(0, 3),
     [chat.subjects],
-  );
-
-  const recentTopics = useMemo(
-    () => chat.conversations
-      .filter((c) => (c.kind ?? "chat") === "chat" && c.title !== "初识引导 · 定制你的学习画像")
-      .slice(0, 5),
-    [chat.conversations],
-  );
-
-  const reviewTarget = useMemo(
-    () => chat.memories.find((m) => m.kind === "misconception" && (m.status === "suspected" || m.status === "needs_review")) ?? null,
-    [chat.memories],
   );
 
   const messages = chat.activeThread?.messages ?? [];
@@ -536,6 +637,8 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     };
   }, []);
 
+  useSkillWrites(gate === "app" && DATA_SOURCE === "api", chat.addSkillWrites);
+
   if (DATA_SOURCE !== "api") {
     return (
       <div className={styles.mockNotice}>
@@ -548,6 +651,10 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   }
 
   const phase = chat.activeStream?.phase ?? null;
+  const assistantConv = chat.assistantConversation;
+  const assistantId = assistantConv?.id ?? null;
+  const assistantThread = assistantId ? chat.messagesFor(assistantId) : null;
+  const assistantPhase = assistantId ? chat.streamFor(assistantId)?.phase ?? null : null;
   const materialsOpen = view.type === "materials";
   const deleteSpace = async (id: string, materials?: SpaceMaterialDisposition) => {
     const ok = await chat.deleteSubject(id, materials);
@@ -559,7 +666,9 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   };
   const contextSubjectId = view.type === "subject"
     ? view.id
-    : chat.activeId ? chat.activeConversation?.subjectId ?? null : chat.draftSubjectId;
+    : view.type === "assistant"
+      ? null
+      : chat.activeId ? chat.activeConversation?.subjectId ?? null : chat.draftSubjectId;
   const contextSubjectName = contextSubjectId ? subjectNames[contextSubjectId] ?? null : null;
   // 首页开始输入后只留问候和输入框
   const composing = chat.draft.length > 0;
@@ -567,11 +676,14 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   const thread = chat.activeThread;
   const spaceMainId = pageSubject?.mainConversationId ?? null;
   const spaceMessages = spaceMainId ? chat.messagesFor(spaceMainId)?.messages ?? [] : [];
+  const assistantMessages = assistantThread?.messages ?? [];
   const failure = chat.sendFailure && chat.sendFailure.conversationId === chat.activeId ? chat.sendFailure : null;
+  const assistantFailure = view.type === "assistant" && assistantId && chat.sendFailure?.conversationId === assistantId
+    ? chat.sendFailure : null;
   const blankFailure = chat.sendFailure && !chat.activeId ? chat.sendFailure : null;
   const spaceFailure = spaceMainId && chat.sendFailure?.conversationId === spaceMainId ? chat.sendFailure : null;
-  const shownFailure = failure ?? blankFailure ?? spaceFailure;
-  const watched = view.type === "subject" ? spaceMessages : messages;
+  const shownFailure = view.type === "assistant" ? assistantFailure : failure ?? blankFailure ?? spaceFailure;
+  const watched = view.type === "subject" ? spaceMessages : view.type === "assistant" ? assistantMessages : messages;
   const latestAssistant = [...watched].reverse().find((message) => message.role === "assistant");
   const failedReply = latestAssistant?.status === "failed" && modelSetupIssue(latestAssistant.error)
     && hiddenModelFail !== latestAssistant.id ? latestAssistant : null;
@@ -580,6 +692,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   const needsModel = shownFailure ? modelSetupIssue(shownFailure.error.message) : Boolean(replyGap);
   const retryFailed = () => {
     if (replyGap) void chat.regenerate(replyGap.conversationId);
+    else if (view.type === "assistant" && assistantId) void chat.sendTo(assistantId, chat.draftFor(assistantId), false, null, chat.quoteFor(assistantId));
     else if (shownFailure) void chat.sendMessage(undefined, view.type === "chat" ? chat.mode : null);
   };
   retryFailedRef.current = retryFailed;
@@ -723,6 +836,124 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
             onOpenSidebar={() => setSidebarOpen(true)}
             onBack={() => setView({ type: "chat" })}
           />
+        ) : view.type === "assistant" ? (
+          // key：和普通对话同一层外壳，不区分就不会重播页面淡入
+          <div key="assistant" className={previewStyles.citationLayout}>
+            <div className={previewStyles.conversationColumn}>
+              <header className={cx(styles.topbar, styles.assistantTopbar)}>
+                {!sidebarOpen && (
+                  <button className={styles.iconButton} onClick={() => setSidebarOpen(true)} aria-label={t("sidebar.expand")} title={t("sidebar.expand")}>
+                    <PanelLeftOpen size={16} />
+                  </button>
+                )}
+                {!sidebarOpen && <UpdateIndicator busy={generatingIds.length > 0} />}
+                <h1 className={styles.assistantName}>
+                  <span className={styles.assistantAvatar} aria-hidden><BrandMark size={12} /></span>
+                  {t("assistant.title")}
+                </h1>
+              </header>
+              {!assistantId ? (
+                <div className={styles.center}>
+                  {assistantError && !assistantLoading ? (
+                    <>
+                      <p className={styles.loadError}>{assistantError}</p>
+                      <button type="button" className={styles.textButton} onClick={() => void loadAssistant()}>
+                        <RotateCcw size={13} aria-hidden />
+                        {t("common.reload")}
+                      </button>
+                    </>
+                  ) : (
+                    <p className={styles.muted}>{t("chat.loadingConversation")}</p>
+                  )}
+                </div>
+              ) : assistantThread && (assistantThread.messages.length > 0 || !assistantThread.loading) ? (
+                assistantThread.error && assistantThread.messages.length === 0 ? (
+                  <div className={styles.center}>
+                    <p className={styles.loadError}>{errorText(assistantThread.error, t, lang)}</p>
+                    <button type="button" className={styles.textButton} onClick={() => void chat.loadConversation(assistantId)}>
+                      <RotateCcw size={13} aria-hidden />
+                      {t("common.reload")}
+                    </button>
+                  </div>
+                ) : (
+                  <MessageList
+                    conversationId={assistantId}
+                    messages={assistantThread.messages}
+                    bubbles
+                    topSlot={(
+                      <AssistantIntro
+                        name={user.displayName}
+                        noSpaces={chat.subjects.length === 0 && !chat.listLoading && !chat.listError}
+                        fresh={assistantThread.messages.length === 0}
+                        disabled={assistantPhase !== null}
+                        onCreateSpace={() => setSpaceDialog({})}
+                        onPick={(text) => {
+                          if (starterBusy.current) return;
+                          starterBusy.current = true;
+                          void chat.sendTo(assistantId, text).then((ok) => {
+                            if (!ok) chat.setDraftFor(assistantId, text);
+                          }).finally(() => { starterBusy.current = false; });
+                        }}
+                      />
+                    )}
+                    contextSummary={assistantThread.contextSummary}
+                    problems={problemsById}
+                    memoriesById={memoriesById}
+                    conversationSubjectId={null}
+                    subjectNames={subjectNames}
+                    phase={assistantPhase}
+                    followNonce={chat.followNonceFor(assistantId)}
+                    showNav
+                    onRegenerate={() => void chat.regenerate(assistantId)}
+                    onStartExercise={(problemId) => void chat.startExercise(problemId)}
+                    onOpenMemories={openMemories}
+                    onDecideTool={(approvalId, allow) => void chat.decideTool(approvalId, allow)}
+                    onSendText={(text) => chat.sendTo(assistantId, text)}
+                    onReviewSuggestion={handleReviewSuggestion}
+                    onStudySuggestionsChange={chat.patchStudySuggestions}
+                  />
+                )
+              ) : (
+                <div className={styles.center}>
+                  <p className={styles.muted}>{t("chat.loadingConversation")}</p>
+                </div>
+              )}
+
+              {assistantId && (
+                <div className={styles.dock}>
+                  {modelBanner}
+                  {failureBar}
+                  <Composer
+                    conversationId={assistantId}
+                    messages={assistantThread?.messages}
+                    generalChat
+                    textOnly
+                    placeholder={t("assistant.placeholder")}
+                    value={chat.draftFor(assistantId)}
+                    onChange={(value) => chat.setDraftFor(assistantId, value)}
+                    quote={chat.quoteFor(assistantId)}
+                    onQuote={(text) => chat.setQuoteFor(assistantId, text)}
+                    onClearQuote={() => chat.clearQuote(assistantId)}
+                    onSend={(source) => void chat.sendTo(
+                      assistantId,
+                      chat.draftFor(assistantId),
+                      false,
+                      null,
+                      source === "manual" ? chat.quoteFor(assistantId) : "",
+                    )}
+                    onStop={() => void chat.stop(assistantId)}
+                    onRevise={() => chat.reviseTo(assistantId, chat.draftFor(assistantId), null)}
+                    phase={assistantPhase}
+                    busy={chat.creating}
+                    autoFocusKey={assistantId}
+                    modelKey={chat.modelKeyFor(assistantId)}
+                    onModelKeyChange={(key) => chat.setConversationModel(assistantId, key)}
+                    mode={null}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
         ) : view.type === "agenda" ? (
           <AgendaPage
             subjects={chat.subjects}
@@ -772,6 +1003,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
               subjectNames={subjectNames}
               userId={user.id}
               onOpenSidebar={() => setSidebarOpen(true)}
+              onPanelDocked={setPanelDocked}
               onEdit={(tab) => setSpaceDialog({ editId: pageSubject.id, tab })}
               onDelete={(materials) => deleteSpace(pageSubject.id, materials)}
             />
@@ -821,6 +1053,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
                 <MessageList
                   conversationId={chat.activeId}
                   messages={thread.messages}
+                  bubbles={chat.activeId === interviewId}
                   contextSummary={thread.contextSummary}
                   problems={problemsById}
                   memoriesById={memoriesById}
@@ -835,14 +1068,6 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
                   onDecideTool={(approvalId, allow) => void chat.decideTool(approvalId, allow)}
                   onSendText={(text) => chat.sendTo(chat.activeId!, text)}
                   onOpenCitation={openCitationPreview}
-                  onOpenWeakPoints={chat.activeConversation?.subjectId ? () => {
-                    const subjectId = chat.activeConversation?.subjectId;
-                    if (!subjectId) return;
-                    try {
-                      localStorage.setItem(`knowgap.space.panel.v1:${API_BASE_URL}:${subjectId}`, JSON.stringify({ mode: "graph" }));
-                    } catch { /* 面板打不开时仍进入空间 */ }
-                    openSpace(subjectId);
-                  } : undefined}
                 />
               )
             ) : (
@@ -859,6 +1084,8 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
                     acceptUnscoped
                     messages={thread?.messages}
                     generalChat={chat.activeConversation?.kind === "chat"}
+                    subjectId={contextSubjectId}
+                    placeholder={chat.activeId && chat.activeId === interviewId && thread?.messages.length === 1 ? tx("说说你的情况…") : undefined}
                     value={chat.draft}
                     onChange={chat.setDraft}
                     quote={chat.quoteFor(chat.draftKey)}
@@ -912,6 +1139,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
               <Composer
                 hero
                 acceptUnscoped
+                subjectId={contextSubjectId}
                 value={chat.draft}
                 onChange={chat.setDraft}
                 quote={chat.quoteFor(chat.draftKey)}
@@ -944,36 +1172,14 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
               {/* 开始输入后收起下方内容，问候与输入框随之回到视口中央 */}
               <div className={cx(styles.homeBelow, composing && styles.homeBelowHidden)} inert={composing} aria-hidden={composing || undefined}>
               <div className={styles.homeBelowInner}>
-              {/* LobeHub 风格：输入框正下方的细长水平快捷条 */}
-              <div className={styles.lobeStrip}>
-                <div className={styles.stripLeft}>
-                  <span className={styles.stripLabel}>{t("chat.quick")}</span>
-                  {STARTERS.map(({ icon: Icon, label, hint, color, text }) => (
-                    <button
-                      key={label}
-                      type="button"
-                      className={styles.stripItem}
-                      title={tx(hint)}
-                      onClick={() => {
-                        chat.setDraft(tx(text));
-                        document.getElementById(COMPOSER_ID)?.focus();
-                      }}
-                    >
-                      <span className={styles.stripIconBadge} style={{ background: color }} aria-hidden>
-                        <Icon size={10} />
-                      </span>
-                      <span>{tx(label)}</span>
-                    </button>
-                  ))}
-                </div>
-                <div className={styles.stripRight}>
-                  <SubjectPicker
-                    subjects={chat.subjects}
-                    value={chat.draftSubjectId}
-                    onChange={(subjectId) => chat.newChat(subjectId)}
-                    onCreate={() => setSpaceDialog({})}
-                  />
-                </div>
+              {/* 新对话归到哪个学习空间；安静的一行，不跟输入框抢注意力 */}
+              <div className={styles.homeSpace}>
+                <SubjectPicker
+                  subjects={chat.subjects}
+                  value={chat.draftSubjectId}
+                  onChange={(subjectId) => chat.newChat(subjectId)}
+                  onCreate={() => setSpaceDialog({})}
+                />
               </div>
 
               <GettingStarted
@@ -1018,24 +1224,11 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
               />
               <TodayPanel
                 conversations={chat.conversations}
-                recentTopics={recentTopics}
-                recentSpaces={recentSpaces}
-                reviewTarget={reviewTarget}
-                showReview={!chat.draft}
-                onReview={() => {
-                  if (!reviewTarget) return;
-                  chat.setDraft(
-                    tx("针对我之前在「{topic}」上的易错点（{summary}），请出 1 道简短的随堂微测题检验我是否已经想通。", { topic: reviewTarget.topic, summary: reviewTarget.summary }),
-                  );
-                  document.getElementById(COMPOSER_ID)?.focus();
-                }}
                 onPlanReview={() => {
                   chat.setDraft(tx("让 AI 帮我排这周的复习"));
                   document.getElementById(COMPOSER_ID)?.focus();
                 }}
                 onOpenConversation={showConversation}
-                onOpenSpace={openSpace}
-                onOpenSpaces={() => setView({ type: "spaces" })}
               />
               </div>
               </div>
@@ -1044,10 +1237,10 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
         )}
       </main>
 
-      {memoryOpen && (
+      {memoryExit.value && (
         <>
-          {narrow && <button className={cx(styles.backdrop, styles.backdropOpen)} aria-label={t("chat.closeMemories")} onClick={() => setMemoryOpen(false)} />}
-          <aside className={styles.drawer}>
+          {narrow && memoryOpen && <button className={cx(styles.backdrop, styles.backdropOpen)} aria-label={t("chat.closeMemories")} onClick={() => setMemoryOpen(false)} />}
+          <aside ref={memoryPanelRef} className={styles.drawer} data-leaving={memoryExit.leaving ? "right" : undefined} inert={memoryExit.leaving}>
             <MemoryDrawer
               memories={chat.memories}
               subjects={chat.subjects}
@@ -1077,6 +1270,13 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
                   void chat.sendTo(space.mainConversationId, tx("用一个具体例子讲清一个核心概念"));
                   return;
                 }
+                if (view.type === "assistant") {
+                  // 助理不讲课，换到新对话里
+                  setView({ type: "chat" });
+                  chat.newChat();
+                  chat.setDraftFor("new", tx("用一个具体例子讲清一个核心概念"));
+                  return;
+                }
                 chat.setDraft(tx("用一个具体例子讲清一个核心概念"));
                 document.getElementById(COMPOSER_ID)?.focus();
               }}
@@ -1085,7 +1285,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
         </>
       )}
 
-      {helpOpen && (
+      <Leave>{helpOpen && (
         <HelpCenter
           desktop={Boolean(window.knowgap)}
           userId={user.id}
@@ -1100,7 +1300,10 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
                 return;
               }
               setView({ type: "chat" });
-              chat.setDraft(text);
+              if (view.type === "assistant") {
+                chat.newChat();
+                chat.setDraftFor("new", text);
+              } else chat.setDraft(text);
               window.setTimeout(() => document.getElementById(COMPOSER_ID)?.focus(), 0);
             };
             if (action === "explain") openMain(tx("用一个具体例子讲清一个核心概念"));
@@ -1121,10 +1324,11 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
             }
           }}
         />
-      )}
+      )}</Leave>
 
-      {settingsOpen && (
+      {settingsExit.value && (
         <SettingsDialog
+          leaving={settingsExit.leaving}
           source={DATA_SOURCE}
           health={health}
           studentId={user.id}
@@ -1143,43 +1347,39 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
           onClose={() => setSettingsOpen(false)}
         />
       )}
-      {settingsSubject && (
+      {spaceSettings && (
         <SpaceSettingsDialog
-          key={settingsSubject.id}
-          subject={settingsSubject}
-          initialTab={spaceDialog?.tab}
+          leaving={spaceSettingsExit.leaving}
+          key={spaceSettings.id}
+          subject={spaceSettings}
+          initialTab={spaceSettingsExit.value?.tab}
           memories={chat.memories}
           subjects={chat.subjects}
           conversationTitles={conversationTitles}
           onClose={() => setSpaceDialog(null)}
           onUpdate={(id, input) => chat.updateSubject(id, input)}
-          mainModelKey={settingsSubject.mainConversationId
-            ? chat.modelKeyFor(settingsSubject.mainConversationId, settingsSubject.mainModelKey)
+          mainModelKey={spaceSettings.mainConversationId
+            ? chat.modelKeyFor(spaceSettings.mainConversationId, spaceSettings.mainModelKey)
             : null}
-          onMainModelChange={async (key) => (settingsSubject.mainConversationId
-            ? chat.setConversationModel(settingsSubject.mainConversationId, key)
+          onMainModelChange={async (key) => (spaceSettings.mainConversationId
+            ? chat.setConversationModel(spaceSettings.mainConversationId, key)
             : false)}
-          onDelete={(materials) => deleteSpace(settingsSubject.id, materials)}
+          onDelete={(materials) => deleteSpace(spaceSettings.id, materials)}
           onUpdateMemory={chat.updateMemory}
           onDeleteMemory={chat.deleteMemory}
           onOpenConversation={(id) => {
             setSpaceDialog(null);
             // 本空间的主线或支线：留在学习空间页里打开；别处的对话（比如记忆证据来自普通对话）照常打开
             const found = chat.conversations.find((item) => item.id === id);
-            if (found && found.subjectId !== settingsSubject.id) return showConversation(id);
-            rememberSpacePanel(settingsSubject.id, id === settingsSubject.mainConversationId ? null : id);
-            setView({ type: "subject", id: settingsSubject.id });
+            if (found && found.subjectId !== spaceSettings.id) return showConversation(id);
+            rememberSpacePanel(spaceSettings.id, id === spaceSettings.mainConversationId ? null : id);
+            setView({ type: "subject", id: spaceSettings.id });
           }}
-          onPractice={settingsSubject.mainConversationId ? (memory) => {
-            const mainId = settingsSubject.mainConversationId!;
-            setSpaceDialog(null);
-            setView({ type: "subject", id: settingsSubject.id });
-            void chat.sendTo(mainId, tx("针对我之前在「{topic}」上的薄弱点（{summary}），请开启一个巩固支线，带我彻底搞懂并做一道题验证。", { topic: memory.topic, summary: memory.summary }));
-          } : undefined}
         />
       )}
-      {spaceDialog && !spaceDialog.editId && (
+      {createSpaceExit.value && (
         <CreateSpaceDialog
+          leaving={createSpaceExit.leaving}
           onClose={() => setSpaceDialog(null)}
           onCreate={async (input: SpaceInput & { name: string }, files: File[]) => {
             const subject = await chat.createSubject(input);

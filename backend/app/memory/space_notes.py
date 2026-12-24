@@ -12,7 +12,8 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from app.memory.curated import scan
+from app.memory.curated import MemoryWriteItem, scan
+from app.memory.store import ensure_column
 
 LIMIT = 2200
 MAX_OPS = 8
@@ -56,6 +57,8 @@ def ensure(db: sqlite3.Connection) -> None:
             revoked_at TEXT
         )
     """)
+    # 触发这次写入的回复；手动整理、支线合并和用户编辑没有
+    ensure_column(db, "space_memory_log", "message_id", "TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS idx_space_memory_log_subject "
                "ON space_memory_log(student_id, subject_id, created_at)")
     # 已整理进 Memory.md 的支线小结卡：重复合并、服务重启后重试都不会再整理一遍。
@@ -100,19 +103,38 @@ def _store(db: sqlite3.Connection, student_id: str, subject_id: str, entries: li
     """, (student_id, subject_id, json.dumps(entries, ensure_ascii=False), timestamp))
 
 
-def _log(db, student_id, subject_id, action, content, old_text, source, source_id, timestamp) -> str:
+def _log(db, student_id, subject_id, action, content, old_text, source, source_id, timestamp, message_id=None) -> str:
     log_id = f"smem-{uuid4().hex}"
     db.execute(
         "INSERT INTO space_memory_log (id, student_id, subject_id, action, content, old_text, source, source_id, "
-        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (log_id, student_id, subject_id, action, content, old_text, source, source_id, timestamp),
+        "created_at, message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (log_id, student_id, subject_id, action, content, old_text, source, source_id, timestamp, message_id),
     )
     return log_id
+
+
+def _write_item(log_id: str, subject_id: str, action: str, content: str, old_text: str) -> MemoryWriteItem:
+    item: MemoryWriteItem = {"id": log_id, "layer": "SPACE", "content": content, "subject_id": subject_id}
+    if action != "add":
+        item.update(action=action, old_text=old_text)
+    return item
+
+
+def message_writes(db: sqlite3.Connection, student_id: str, conversation_id: str,
+                   message_id: str | None = None) -> list[tuple[str, MemoryWriteItem]]:
+    """主线各条回复触发的、尚未撤销的写入：(回复 id, 写入)。"""
+    return [(row["message_id"], _write_item(row["id"], row["subject_id"], row["action"], row["content"], row["old_text"]))
+            for row in db.execute("""
+                SELECT * FROM space_memory_log
+                WHERE student_id = ? AND source_id = ? AND message_id IS NOT NULL AND revoked_at IS NULL
+                  AND (? IS NULL OR message_id = ?) ORDER BY created_at, rowid
+            """, (student_id, conversation_id, message_id, message_id))]
 
 
 def apply(
     db: sqlite3.Connection, student_id: str, subject_id: str, action: str, content, old_text,
     timestamp: str, *, source: str, source_id: str | None = None, strict: bool = False,
+    message_id: str | None = None, events: list[MemoryWriteItem] | None = None,
 ) -> str:
     """对一条条目做 add / patch / remove。成功时返回以「已更新」开头的说明，否则返回原因。"""
     if source not in SOURCES:
@@ -157,7 +179,10 @@ def apply(
     if size(items) > LIMIT:
         return f"写入后有 {size(items)} 字，上限 {LIMIT}。先删或合并旧条目再写。"
     _store(db, student_id, subject_id, items, timestamp)
-    _log(db, student_id, subject_id, action, piece if action != "remove" else "", previous, source, source_id, timestamp)
+    piece = piece if action != "remove" else ""
+    log_id = _log(db, student_id, subject_id, action, piece, previous, source, source_id, timestamp, message_id)
+    if events is not None:
+        events.append(_write_item(log_id, subject_id, action, piece, previous))
     return f"{OK_PREFIX}（{size(items)}/{LIMIT} 字）。"
 
 

@@ -133,7 +133,7 @@ export function AccountPane({
         </div>
       </div>
 
-      <SettingRow title={tx("称呼")} desc={tx("AI 会按这个称呼和你交流，并自动同步到 USER 记忆。")}>
+      <SettingRow title={tx("称呼")} desc={tx("AI 会按这个称呼和你交流，并记进你的学习档案。")}>
         <form
           id="settings-account-name"
           className={styles.nameForm}
@@ -231,7 +231,7 @@ export function InterestDomains() {
     <div className={styles.domainRow}>
       <div className={styles.settingRowInfo}>
         <p className={styles.settingRowTitle}>{tx("常学与关注领域")}</p>
-        <p className={styles.settingRowDesc}>{tx("点选后自动同步至 USER 画像，AI 举例时会优先贴合你的领域背景。")}</p>
+        <p className={styles.settingRowDesc}>{tx("点选后记进你的学习档案，AI 举例时会优先贴合你的领域背景。")}</p>
       </div>
       <div className={styles.domainGrid} role="group" aria-label={tx("常学领域")}>
         {INTEREST_DOMAINS.map((domain) => {

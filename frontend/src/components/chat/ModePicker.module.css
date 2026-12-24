@@ -67,7 +67,7 @@
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent-text);
-  animation: mode-pill-in 200ms var(--ease-spring);
+  animation: mode-pill-in var(--t-ui) var(--ease-spring);
   transition:
     background-color var(--t-hover) var(--ease-out),
     border-color var(--t-hover) var(--ease-out);
@@ -147,7 +147,7 @@
   flex-shrink: 0;
   opacity: 0.7;
   transition:
-    transform 200ms var(--ease-spring),
+    transform var(--t-ui) var(--ease-spring),
     opacity var(--t-hover) var(--ease-out);
 }
 
@@ -171,7 +171,7 @@
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover);
   transform-origin: bottom left;
-  animation: mode-menu-pop 180ms var(--ease-spring);
+  animation: mode-menu-pop var(--t-hover) var(--ease-spring);
 }
 
 .menuEnd {
@@ -210,7 +210,7 @@
   font-weight: 500;
   text-align: left;
   white-space: nowrap;
-  animation: mode-item-in 140ms var(--ease-out) calc(var(--item-index, 0) * 16ms) backwards;
+  animation: mode-item-in var(--t-hover) var(--ease-out) calc(var(--item-index, 0) * 16ms) backwards;
   transition:
     background-color var(--t-hover) var(--ease-out),
     color var(--t-hover) var(--ease-out);

@@ -97,6 +97,7 @@ async def turn(service, chat, conversation, content, request_id):
 async def settle(service):
     while service.reviews:
         await asyncio.gather(*list(service.reviews))
+        await asyncio.sleep(0)  # finished tasks leave the set in a callback
 
 
 def test_moving_to_another_conversation_reviews_the_previous_one(tmp_path):

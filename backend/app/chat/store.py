@@ -41,6 +41,10 @@ TOPIC_TAGS = {"stack.lifo": ["栈", "后进先出", "LIFO"]}
 UNSET = object()
 # Fewer topical hits than this in the Subject and general memories triggers the outward search.
 MIN_LOCAL_HITS = 2
+# 主线每轮带上的空间学情：最多几条误区、每条多长、先放哪种
+MAX_SPACE_GAPS = 8
+MAX_GAP_SUMMARY = 120
+GAP_ORDER = ("needs_review", "suspected", "improving")
 # Single characters too common to signal a shared topic.
 STOP_CHARS = set("的了是在我你他她它们和与或也都就不没有吗呢吧啊这那个一些什么怎么为如何要会能可以说想看问题对吧嗯哦好请帮")
 INTERRUPTED = "服务重启，生成被中断。可以重新生成这条回复。"
@@ -119,7 +123,7 @@ def exercise_text(problem: Problem) -> str:
     return f"**{problem.title}**\n\n{problem.prompt}"
 
 
-_NEXT_ACTIONS = {"quiz", "schedule", "save_note", "weak_points"}
+_NEXT_ACTIONS = {"quiz", "schedule", "save_note"}
 
 
 def _preference_prompt(raw) -> PreferencePrompt | None:
@@ -255,6 +259,10 @@ class ChatStore:
                     enabled INTEGER NOT NULL DEFAULT 1,
                     source TEXT NOT NULL DEFAULT 'manual',
                     allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+                    subject_id TEXT,
+                    use_count INTEGER NOT NULL DEFAULT 0,
+                    last_used_at TEXT,
+                    extends TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -273,6 +281,22 @@ class ChatStore:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS custom_skill_versions_latest ON custom_skill_versions(skill_id, seq DESC);
+                -- AI 学到或改动的做法。skill_id 不设外键：用户删掉技能后，仍要记得这条不要再学
+                CREATE TABLE IF NOT EXISTS custom_skill_changes (
+                    id TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL, skill_id TEXT NOT NULL,
+                    role TEXT NOT NULL, subject_id TEXT,
+                    action TEXT NOT NULL, name TEXT NOT NULL, summary TEXT NOT NULL, quote TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    message_id TEXT NOT NULL,
+                    undone INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_custom_skill_changes ON custom_skill_changes(student_id, created_at DESC);
+                -- 技能复盘开始时登记、完成后删除：失败或中途退出的，下次启动后补做
+                CREATE TABLE IF NOT EXISTS skill_reviews_due (
+                    conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                    student_id TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS thread_reports (
                     id TEXT PRIMARY KEY,
                     main_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -349,6 +373,10 @@ class ChatStore:
             ensure_column(db, "quiz_items", "plan_step_id", "TEXT")
             self._migrate_custom_skills(db)
             self._migrate_spaces(db)
+            db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_assistant "
+                "ON conversations(student_id) WHERE kind = 'assistant'",
+            )
             ensure_notes(db)
             space_sync.ensure(db)
             space_notes.ensure(db)
@@ -655,10 +683,32 @@ class ChatStore:
         with self.connection() as db:
             rows = db.execute(
                 "SELECT * FROM conversations WHERE student_id = ? AND (? IS NULL OR subject_id = ?) "
-                "AND COALESCE(kind, 'chat') != 'main' "
+                "AND COALESCE(kind, 'chat') NOT IN ('main', 'assistant') "
                 "ORDER BY updated_at DESC, created_at DESC", (student_id, subject_id, subject_id),
             ).fetchall()
             return [ConversationSummary(**self._summary(db, row)) for row in rows]
+
+    def get_or_create_assistant(self, student_id: str) -> str:
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT id FROM conversations WHERE student_id = ? AND kind = 'assistant'",
+                (student_id,),
+            ).fetchone()
+            if row is not None:
+                return row["id"]
+            timestamp = now()
+            conversation_id = new_id("conv")
+            db.execute(
+                "INSERT OR IGNORE INTO conversations(id, student_id, title, title_source, subject_id, kind, "
+                "created_at, updated_at) VALUES (?, ?, '助理', 'user', NULL, 'assistant', ?, ?)",
+                (conversation_id, student_id, timestamp, timestamp),
+            )
+            row = db.execute(
+                "SELECT id FROM conversations WHERE student_id = ? AND kind = 'assistant'",
+                (student_id,),
+            ).fetchone()
+            return row["id"]
 
     def conversation(self, conversation_id: str, student_id: str) -> Conversation | None:
         with self.connection() as db:
@@ -674,9 +724,9 @@ class ChatStore:
             dispatched = self._dispatched_threads(db, conversation_id)
             writes = self._message_writes(db, student_id, conversation_id)
             summary, up_to_seq = row["context_summary"], row["compressed_up_to_seq"]
-            return Conversation(**self._summary(db, row), messages=[
-                self._message(r, memories, dispatched.get(r["id"]), writes.get(r["id"])) for r in rows
-            ], context_summary={"summary": summary, "up_to_seq": up_to_seq} if summary and up_to_seq else None)
+            messages = [self._message(r, memories, dispatched.get(r["id"]), writes.get(r["id"])) for r in rows]
+            self._reopen_suggestions(db, student_id, messages)
+            return Conversation(**self._summary(db, row), messages=messages, context_summary={"summary": summary, "up_to_seq": up_to_seq} if summary and up_to_seq else None)
 
     def create_conversation(
         self, student_id: str, *, title: str | None, problem: Problem | None, client_request_id: str | None,
@@ -716,6 +766,8 @@ class ChatStore:
             if row is None:
                 return False
             if subject_id is not UNSET and subject_id != row["subject_id"] and (row["kind"] or "chat") != "chat":
+                if row["kind"] == "assistant":
+                    raise ValueError("助理对话不能移动到学习空间。")
                 raise ValueError("主线和支线属于学习空间，不能单独移出。")
             if title is not UNSET:
                 db.execute("UPDATE conversations SET title = ?, title_source = 'user' WHERE id = ?",
@@ -893,6 +945,7 @@ class ChatStore:
             timestamp = now()
             space_sync.forget(db, student_id, subject_id, timestamp)
             space_notes.drop(db, student_id, subject_id)
+            self.release_subject_skills(db, student_id, subject_id)
             db.execute("DELETE FROM conversation_messages WHERE id = (SELECT message_id FROM space_outlines WHERE subject_id = ?)",
                        (subject_id,))
             from app.agenda.store import delete_daily_tasks, delete_route_milestones
@@ -995,6 +1048,8 @@ class ChatStore:
             row = db.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
             if row is None or (row["kind"] or "chat") == "chat":
                 return {"role": "chat"}
+            if row["kind"] == "assistant":
+                return {"role": "assistant"}
             if row["kind"] == "main":
                 # Open Threads first, newest first; resolved ones stay as bare handles for follow-ups.
                 threads = db.execute(
@@ -1329,7 +1384,7 @@ class ChatStore:
         with self.connection() as db:
             row = db.execute("SELECT kind FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
         kind = row["kind"] if row else None
-        if kind in ("main", "thread"):
+        if kind in ("main", "thread", "assistant"):
             return kind
         return "chat"
 
@@ -1400,6 +1455,8 @@ class ChatStore:
             ).fetchone()
             if row is not None and row["kind"] == "main":
                 raise ValueError("主线不能单独删除，请删除整个学习空间。")
+            if row is not None and row["kind"] == "assistant":
+                raise ValueError("助理对话不能删除。")
             cursor = db.execute(
                 "DELETE FROM conversations WHERE id = ? AND student_id = ?", (conversation_id, student_id),
             )
@@ -1455,14 +1512,18 @@ class ChatStore:
                       for item in promotion.entries(db, student_id, conversation_id=conversation_id)}
         by_message = {}
         for row in db.execute("""
-            SELECT id, layer, content, message_id FROM memory_write_log
+            SELECT id, layer, content, message_id, old_text FROM memory_write_log
             WHERE student_id = ? AND conversation_id = ? AND message_id IS NOT NULL
               AND (? IS NULL OR message_id = ?) ORDER BY created_at, rowid
         """, (student_id, conversation_id, message_id, message_id)):
             item = {"id": row["id"], "layer": row["layer"].upper(), "content": row["content"]}
             if row["id"] in promotions:
                 item["source_spaces"] = promotions[row["id"]]
+            if row["old_text"]:
+                item.update(action="patch", old_text=row["old_text"])
             by_message.setdefault(row["message_id"], []).append(item)
+        for reply_id, item in space_notes.message_writes(db, student_id, conversation_id, message_id):
+            by_message.setdefault(reply_id, []).append(item)
         return by_message
 
     def _message(self, row: sqlite3.Row, memories: dict[str, LearnerMemory],
@@ -1483,6 +1544,7 @@ class ChatStore:
             memory_writes=memory_writes or [],
             used_memory_ids=[i for i in meta.get("used_memory_ids", []) if i in memories],
             plan_changes=meta.get("plan_changes", []),
+            task_list=meta.get("task_list"),
             suggested_problem_id=meta.get("suggested_problem_id"),
             sources=[SourceReference(**source) for source in meta.get("sources", [])],
             truncated=bool(meta.get("truncated")),
@@ -1490,6 +1552,9 @@ class ChatStore:
             files=[item for item in meta.get("files", []) if isinstance(item, dict) and item.get("id")],
             tool_calls=[ToolCallRecord(**item) for item in meta.get("tool_calls", []) if isinstance(item, dict) and item.get("id") and item.get("name")],
             skill_writes=meta.get("skill_writes", []),
+            # Only what the AI learned from this learner, and not a skill it opened in order to change it.
+            used_skills=[item for item in meta.get("used_skills", []) if item.get("source") == "ai"
+                         and item["id"] not in {write["skill_id"] for write in meta.get("skill_writes", [])}],
             tool_context_summary=str(meta.get("tool_context_summary") or ""),
             thread_summary=self._thread_summary(meta.get("thread_summary")),
             dispatched_threads=[DispatchedThread(thread_id=item) for item in dispatched or []],
@@ -1498,6 +1563,7 @@ class ChatStore:
             space_outline_card=meta.get("space_outline_card") is True,
             thread_proposals=meta.get("thread_proposals", []),
             review_proposal=meta.get("review_proposal"),
+            study_suggestions=meta.get("study_suggestions") or [],
             route_draft=meta.get("route_draft"),
             pending_approval=meta.get("pending_approval"),
             preference_prompt=_preference_prompt(meta.get("preference_prompt")),
@@ -1515,6 +1581,21 @@ class ChatStore:
             memory_ids=[item for item in card.get("memory_ids") or [] if isinstance(item, str)],
         )
 
+    @staticmethod
+    def _reopen_suggestions(db: sqlite3.Connection, student_id: str, messages: list[ChatMessage]) -> None:
+        """A suggestion whose task the learner has since deleted or cancelled can be scheduled again."""
+        scheduled = [item for message in messages for item in message.study_suggestions if item.task_id]
+        if not scheduled:
+            return
+        alive = {row["id"] for row in db.execute(
+            "SELECT id FROM agenda_tasks WHERE student_id = ? AND status != 'cancelled' "
+            "AND id IN (SELECT value FROM json_each(?))",
+            (student_id, json.dumps([item.task_id for item in scheduled])),
+        )}
+        for item in scheduled:
+            if item.task_id not in alive:
+                item.task_id = None
+
     def message(self, message_id: str, student_id: str) -> ChatMessage | None:
         with self.connection() as db:
             row = db.execute("""
@@ -1526,7 +1607,9 @@ class ChatStore:
             if row["role"] != "user":
                 # 只有主线用户消息会带卡片，助手消息不必再查一遍派发记录
                 writes = self._message_writes(db, student_id, row["conversation_id"], message_id)
-                return self._message(row, self._memories_by_id(db, student_id), memory_writes=writes.get(message_id))
+                message = self._message(row, self._memories_by_id(db, student_id), memory_writes=writes.get(message_id))
+                self._reopen_suggestions(db, student_id, [message])
+                return message
             dispatched = self._dispatched_threads(db, row["conversation_id"], row["id"])
             return self._message(row, self._memories_by_id(db, student_id), dispatched.get(row["id"]))
 
@@ -1649,6 +1732,20 @@ class ChatStore:
                 db.execute("UPDATE conversation_messages SET meta_json = ? WHERE id = ?",
                            (json.dumps({**json.loads(current["meta_json"]), **meta}, ensure_ascii=False), message_id))
 
+    def mark_skill_reviewed(self, message_ids: list[str]) -> None:
+        with self.connection() as db:
+            db.executemany("UPDATE conversation_messages SET meta_json = json_set(meta_json, '$.skill_reviewed', json('true')) "
+                           "WHERE id = ?", [(message_id,) for message_id in message_ids])
+
+    def parent_user_messages(self, conversation_id: str) -> list[sqlite3.Row]:
+        """What the learner sent on the main line a Thread belongs to; empty for other conversations."""
+        with self.connection() as db:
+            return db.execute("""
+                SELECT m.role, m.status, m.content FROM conversation_messages m
+                JOIN conversations c ON c.parent_id = m.conversation_id
+                WHERE c.id = ? AND c.kind = 'thread' AND m.role = 'user' ORDER BY m.seq
+            """, (conversation_id,)).fetchall()
+
     def history(self, conversation_id: str, before_seq: int | None = None) -> list[sqlite3.Row]:
         with self.connection() as db:
             return db.execute("""
@@ -1720,7 +1817,8 @@ class ChatStore:
 
     def apply_space_memory_ops(self, student_id: str, subject_id: str, ops: list, *, source: str,
                                source_id: str | None = None, merged_message_id: str | None = None,
-                               strict: bool = False) -> list[str]:
+                               strict: bool = False, message_id: str | None = None,
+                               events: list[MemoryWriteItem] | None = None) -> list[str]:
         """按顺序应用模型给出的 add/patch/remove（最多 MAX_OPS 条）；每条单独校验，坏的跳过不影响其他条。
 
         merged_message_id：这次是在整理某张支线小结卡，成功后记下来，以后重复合并就不再整理。
@@ -1737,7 +1835,7 @@ class ChatStore:
                     continue
                 results.append(space_notes.apply(
                     db, student_id, subject_id, str(op.get("action") or ""), op.get("content"), op.get("old_text"),
-                    now(), source=source, source_id=source_id, strict=strict,
+                    now(), source=source, source_id=source_id, strict=strict, message_id=message_id, events=events,
                 ))
             if merged_message_id:
                 space_notes.mark_merged(db, student_id, subject_id, merged_message_id, now())
@@ -2036,6 +2134,12 @@ class ChatStore:
         with self.connection() as db:
             return bump_turns(db, student_id, reset, conversation_id)
 
+    def settle_note_turns(self, student_id: str, conversation_id: str, reviewed: int) -> None:
+        """Take off the turns a finished review covered; turns added while it ran stay counted."""
+        with self.connection() as db:
+            db.execute("UPDATE conversation_note_state SET turns_since_note = MAX(turns_since_note - ?, 0) "
+                       "WHERE student_id = ? AND conversation_id = ?", (reviewed, student_id, conversation_id))
+
     def retain_note_turns(self, student_id: str, conversation_id: str, remaining: int) -> int:
         with self.connection() as db:
             row = db.execute(
@@ -2169,6 +2273,7 @@ class ChatStore:
             explained = db.execute(
                 "SELECT 1 FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id "
                 "WHERE c.student_id = ? AND m.role = 'assistant' AND m.status = 'complete' "
+                "AND COALESCE(c.kind, 'chat') != 'assistant' "
                 f"AND length(m.content) >= 80 AND c.title NOT LIKE '初识引导%' AND {own_message} LIMIT 1",
                 (student_id, *marks),
             ).fetchone()
@@ -2266,6 +2371,10 @@ class ChatStore:
             "id": row["id"], "created_at": row["created_at"], "updated_at": row["updated_at"],
             **{field: row[field] for field in user_skills.SNAPSHOT_FIELDS},
             "enabled": bool(row["enabled"]),
+            # Not part of the version snapshot: restoring an old text must not move the skill or reset its usage.
+            "subject_id": row["subject_id"], "use_count": row["use_count"], "last_used_at": row["last_used_at"],
+            # Set when this is the learner's addition to a built-in skill rather than a skill of its own.
+            "extends": row["extends"],
             **({"allowed_tools": tools} if tools else {}),
         }
 
@@ -2279,6 +2388,10 @@ class ChatStore:
         ensure_column(db, "custom_skills", "description", "TEXT NOT NULL DEFAULT ''")
         ensure_column(db, "custom_skills", "source", "TEXT NOT NULL DEFAULT 'manual'")
         ensure_column(db, "custom_skills", "allowed_tools_json", "TEXT NOT NULL DEFAULT '[]'")
+        ensure_column(db, "custom_skills", "subject_id", "TEXT")
+        ensure_column(db, "custom_skills", "use_count", "INTEGER NOT NULL DEFAULT 0")
+        ensure_column(db, "custom_skills", "last_used_at", "TEXT")
+        ensure_column(db, "custom_skills", "extends", "TEXT")
         for row in db.execute("""
             SELECT * FROM custom_skills WHERE description = '' OR NOT EXISTS (
                 SELECT 1 FROM custom_skill_versions WHERE skill_id = custom_skills.id
@@ -2309,25 +2422,34 @@ class ChatStore:
     @staticmethod
     def _skill_write_message(db: sqlite3.Connection, student_id: str, message_id: str) -> sqlite3.Row | None:
         return db.execute("""
-            SELECT m.status, m.meta_json FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id
+            SELECT m.status, m.meta_json, m.conversation_id FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id
             WHERE m.id = ? AND c.student_id = ? AND m.role = 'assistant'
         """, (message_id, student_id)).fetchone()
 
     def _record_custom_skill_write(
         self, db: sqlite3.Connection, student_id: str, message_id: str, skill: dict, version_id: str, action: str,
+        *, quote: str = "", late: bool = False,
     ) -> None:
+        """``late``: written by the review after the conversation, onto a reply that is already finished."""
         message = self._skill_write_message(db, student_id, message_id)
-        if message is None or message["status"] != "streaming":
-            raise ValueError("技能写入需要当前正在生成的回复。")
+        if message is None or message["status"] != ("complete" if late else "streaming"):
+            raise ValueError("技能写入需要对应的回复。")
         meta = json.loads(message["meta_json"])
         # Legacy skills can still be disabled even when the catalog rejects their text.
         preview = {field: skill[field] if not user_skills.scan(skill[field]) else ""
                    for field in ("name", "description", "content")}
         meta.setdefault("skill_writes", []).append({
-            "id": version_id, "skill_id": skill["id"], "action": action, **preview, "revoked": False,
+            "id": version_id, "skill_id": skill["id"], "action": action, **preview, "extends": skill["extends"], "revoked": False,
         })
         db.execute("UPDATE conversation_messages SET meta_json = ? WHERE id = ?",
                    (json.dumps(meta, ensure_ascii=False), message_id))
+        db.execute("""
+            INSERT INTO custom_skill_changes(id, student_id, skill_id, role, subject_id, action, name, summary, quote,
+                                             conversation_id, message_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (version_id, student_id, skill["id"], skill["role"], skill["subject_id"], action, preview["name"],
+              preview["content"][:user_skills.MAX_DESCRIPTION] if skill["extends"] else preview["description"],
+              quote, message["conversation_id"], message_id, now()))
 
     def list_custom_skills(self, student_id: str) -> list[dict]:
         with self.connection() as db:
@@ -2354,41 +2476,119 @@ class ChatStore:
         self, student_id: str, *, name: str, role: str = "thread", trigger_keywords: str = "", content: str,
         description: str = "", source: str = "manual", message_id: str | None = None,
         attachments: dict[str, str] | None = None, allowed_tools: tuple[str, ...] = (), expected_name: str | None = None,
+        subject_id: str | None = None, quote: str = "", late: bool = False,
     ) -> dict:
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            known = None
+            if source == "ai":
+                builtin = next((skill for skill in user_skills.extendable().values() if skill.title == name.strip()), None)
+                if builtin is not None:
+                    raise ValueError(f"已有同名的内置做法「{builtin.title}」，不要另存一条，改用 extend 给它加补充。")
+                known = self._same_name_skill(db, student_id, name, role, subject_id)
+            if known is not None:
+                if known["enabled"] or late:
+                    raise user_skills.SameName(known)
+                # The learner asked again for a method they had switched off.
+                fields = user_skills.validate_fields({"description": description, "content": content})
+                fields["description"] = fields["description"] or user_skills.derive_description(fields["content"])
+                skill, version_id = self._replace_custom_skill(db, known, {**fields, "enabled": True}, "create")
+            else:
+                skill, version_id = self._insert_custom_skill(
+                    db, student_id, name=name, role=role, trigger_keywords=trigger_keywords, content=content,
+                    description=description, source=source, attachments=attachments, allowed_tools=allowed_tools,
+                    expected_name=expected_name, subject_id=subject_id,
+                )
+            if message_id is not None:
+                self._record_custom_skill_write(db, student_id, message_id, skill, version_id, "create",
+                                                quote=quote, late=late)
+        return skill
+
+    def _scope_skills(self, db: sqlite3.Connection, student_id: str, role: str, subject_id: str | None) -> list[dict]:
+        rows = db.execute("SELECT * FROM custom_skills WHERE student_id = ? AND subject_id IS ?", (student_id, subject_id))
+        return [self._custom_skill(row) for row in rows if subject_id is not None or row["role"] == role]
+
+    def _same_name_skill(self, db: sqlite3.Connection, student_id: str, name: str, role: str,
+                         subject_id: str | None) -> dict | None:
+        key = "".join(name.split()).casefold()
+        return next((skill for skill in self._scope_skills(db, student_id, role, subject_id)
+                     if not skill["extends"] and "".join(skill["name"].split()).casefold() == key), None)
+
+    def extend_builtin_skill(
+        self, student_id: str, builtin_id: str, content: str, *, role: str, subject_id: str | None, message_id: str,
+        quote: str, seen_content: list[str], late: bool = False,
+    ) -> dict:
+        """Save what the learner wants done differently in a built-in skill; one addition per skill and place."""
+        builtin = user_skills.extendable().get(builtin_id)
+        if builtin is None:
+            raise ValueError("这个内置技能不能加补充。")
+        fields = user_skills.validate_fields({"content": content})
+        if len(fields["content"]) > user_skills.MAX_SUPPLEMENT:
+            raise ValueError(f"补充最多 {user_skills.MAX_SUPPLEMENT} 字。")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            known = next((skill for skill in self._scope_skills(db, student_id, role, subject_id)
+                          if skill["extends"] == builtin_id), None)
+            if known is None:
+                action = "create"
+                skill, version_id = self._insert_custom_skill(
+                    db, student_id, name=builtin.title, role=role, content=fields["content"],
+                    description=user_skills.derive_description(fields["content"]), source="ai",
+                    subject_id=subject_id, extends=builtin_id,
+                )
+            else:
+                if known["enabled"] and known["content"] not in seen_content:
+                    raise user_skills.SupplementExists(known["content"])
+                if known["enabled"] and known["content"] == fields["content"]:
+                    raise ValueError("补充内容没有变化。")
+                if late and not known["enabled"]:
+                    raise ValueError("用户停用过这条补充，不再写入。")
+                action = "patch" if known["enabled"] else "create"
+                skill, version_id = self._replace_custom_skill(db, known, {
+                    "content": fields["content"], "enabled": True,
+                    "description": user_skills.derive_description(fields["content"]),
+                }, action)
+            self._record_custom_skill_write(db, student_id, message_id, skill, version_id, action, quote=quote, late=late)
+            return skill
+
+    def _insert_custom_skill(
+        self, db: sqlite3.Connection, student_id: str, *, name: str, role: str, content: str,
+        trigger_keywords: str = "", description: str = "", source: str = "manual",
+        attachments: dict[str, str] | None = None, allowed_tools: tuple[str, ...] = (),
+        expected_name: str | None = None, subject_id: str | None = None, extends: str | None = None,
+    ) -> tuple[dict, str]:
         fields = user_skills.validate_fields({
             "name": name, "role": role, "trigger_keywords": trigger_keywords, "content": content, "description": description,
         })
         fields["description"] = fields["description"] or user_skills.derive_description(fields["content"])
         if source not in {"manual", "ai", user_skills.COMMUNITY_SOURCE}:
             raise ValueError("无效的技能来源。")
+        if subject_id is not None and self._subject(db, subject_id, student_id) is None:
+            raise ValueError("学习空间不存在或已删除。")
         timestamp = now()
         skill = {**fields, "id": new_id("skill"), "enabled": True, "source": source,
-                 "created_at": timestamp, "updated_at": timestamp}
-        with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            count = db.execute("SELECT COUNT(*) FROM custom_skills WHERE student_id = ?", (student_id,)).fetchone()[0]
-            if count >= user_skills.MAX_SKILLS:
-                raise ValueError(f"每位用户最多可保存 {user_skills.MAX_SKILLS} 个技能。")
-            if source == user_skills.COMMUNITY_SOURCE:
-                names = db.execute("SELECT name FROM custom_skills WHERE student_id = ?", (student_id,))
-                skill["name"] = user_skills.community_name(skill["name"], (row["name"] for row in names))
-                if skill["name"] != expected_name:
-                    raise user_skills.NameConflict("技能名称已变化，请重新预览。")
-                if allowed_tools:
-                    skill["allowed_tools"] = list(allowed_tools)
-            db.execute("""
-                INSERT INTO custom_skills(id, student_id, name, role, trigger_keywords, description, content,
-                                          enabled, source, created_at, updated_at, allowed_tools_json)
-                VALUES (:id, :student_id, :name, :role, :trigger_keywords, :description, :content,
-                        :enabled, :source, :created_at, :updated_at, :allowed_tools_json)
-            """, {**skill, "student_id": student_id, "allowed_tools_json": json.dumps(skill.get("allowed_tools", []))})
-            if source == user_skills.COMMUNITY_SOURCE and attachments:
-                db.executemany("INSERT INTO custom_skill_attachments(skill_id, path, content) VALUES (?, ?, ?)",
-                               ((skill["id"], path, text) for path, text in attachments.items()))
-            version_id = self._append_custom_skill_version(db, skill, "create")
-            if message_id is not None:
-                self._record_custom_skill_write(db, student_id, message_id, skill, version_id, "create")
-        return skill
+                 "created_at": timestamp, "updated_at": timestamp,
+                 "subject_id": subject_id, "use_count": 0, "last_used_at": None, "extends": extends}
+        count = db.execute("SELECT COUNT(*) FROM custom_skills WHERE student_id = ?", (student_id,)).fetchone()[0]
+        if count >= user_skills.MAX_SKILLS:
+            raise ValueError(f"每位用户最多可保存 {user_skills.MAX_SKILLS} 个技能。")
+        if source == user_skills.COMMUNITY_SOURCE:
+            names = db.execute("SELECT name FROM custom_skills WHERE student_id = ?", (student_id,))
+            skill["name"] = user_skills.community_name(skill["name"], (row["name"] for row in names))
+            if skill["name"] != expected_name:
+                raise user_skills.NameConflict("技能名称已变化，请重新预览。")
+            if allowed_tools:
+                skill["allowed_tools"] = list(allowed_tools)
+        db.execute("""
+            INSERT INTO custom_skills(id, student_id, name, role, trigger_keywords, description, content,
+                                      enabled, source, created_at, updated_at, allowed_tools_json, subject_id, extends)
+            VALUES (:id, :student_id, :name, :role, :trigger_keywords, :description, :content,
+                    :enabled, :source, :created_at, :updated_at, :allowed_tools_json, :subject_id, :extends)
+        """, {**skill, "student_id": student_id, "allowed_tools_json": json.dumps(skill.get("allowed_tools", []))})
+        if source == user_skills.COMMUNITY_SOURCE and attachments:
+            db.executemany("INSERT INTO custom_skill_attachments(skill_id, path, content) VALUES (?, ?, ?)",
+                           ((skill["id"], path, text) for path, text in attachments.items()))
+        return skill, self._append_custom_skill_version(db, skill, "create")
 
     def _replace_custom_skill(self, db: sqlite3.Connection, skill: dict, fields: dict, action: str) -> tuple[dict, str]:
         updated = {**skill, **fields, "updated_at": now()}
@@ -2406,14 +2606,28 @@ class ChatStore:
     def update_custom_skill_with_status(
         self, student_id: str, skill_id: str, *, enabled: bool | None = None, name: str | None = None,
         role: str | None = None, trigger_keywords: str | None = None, content: str | None = None,
-        description: str | None = None, message_id: str | None = None,
+        description: str | None = None, message_id: str | None = None, subject_id=UNSET,
+        old_text: str | None = None, new_text: str | None = None, seen_content: list[str] | None = None,
+        quote: str = "", late: bool = False,
     ) -> tuple[dict | None, bool]:
+        """``seen_content``: texts the AI has seen; its edit is refused when the skill now reads differently."""
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._custom_skill_row(db, student_id, skill_id)
             if row is None:
                 return None, False
             skill = self._custom_skill(row)
+            if seen_content is not None and skill["content"] not in seen_content:
+                raise ValueError("技能正文已有变化，请重新加载后再修改。")
+            if old_text is not None:
+                content = user_skills.replace_once(skill["content"], old_text, new_text or "")
+            moved = False
+            if subject_id is not UNSET and subject_id != skill["subject_id"]:
+                if subject_id is not None and self._subject(db, subject_id, student_id) is None:
+                    raise ValueError("学习空间不存在或已删除。")
+                # Where a skill applies is not text: no version, so earlier AI edits stay undoable.
+                db.execute("UPDATE custom_skills SET subject_id = ? WHERE id = ?", (subject_id, skill_id))
+                skill["subject_id"], moved = subject_id, True
             fields = {key: value for key, value in {
                 "name": name, "role": role, "trigger_keywords": trigger_keywords, "content": content,
                 "description": description, "enabled": enabled,
@@ -2425,14 +2639,15 @@ class ChatStore:
                     raise ValueError(reason)
             fields = {key: value for key, value in fields.items() if value != skill[key]}
             if not fields:
-                return skill, False
+                return skill, moved
             if "enabled" in fields:
                 action = "enable" if fields["enabled"] else "disable"
             else:
                 action = "patch" if message_id is not None else "edit"
             updated, version_id = self._replace_custom_skill(db, skill, fields, action)
             if message_id is not None:
-                self._record_custom_skill_write(db, student_id, message_id, updated, version_id, action)
+                self._record_custom_skill_write(db, student_id, message_id, updated, version_id, action,
+                                                quote=quote, late=late)
             return updated, True
 
     def list_custom_skill_versions(self, student_id: str, skill_id: str) -> list[dict] | None:
@@ -2474,23 +2689,100 @@ class ChatStore:
                 return skill
             if message["status"] == "streaming":
                 raise user_skills.WriteConflict("请等待回复结束后再撤销。")
-            versions = db.execute(
-                "SELECT id, snapshot_json FROM custom_skill_versions WHERE skill_id = ? ORDER BY seq DESC LIMIT 2",
-                (skill_id,),
-            ).fetchall()
-            if not versions or versions[0]["id"] != write_id:
-                raise user_skills.WriteConflict("技能已有更新，无法撤销此操作。请在技能历史中选择要恢复的版本。")
-            if write["action"] == "create":
-                fields = {"enabled": False}
-            else:
-                if len(versions) < 2:
-                    raise user_skills.WriteConflict("技能历史缺少上一版本，无法撤销此操作。")
-                fields = json.loads(versions[1]["snapshot_json"])
-            updated, _ = self._replace_custom_skill(db, skill, fields, "undo")
+            created = write["action"] == "create"
+            # Switched off elsewhere in the meantime: undoing it asks for nothing more.
+            updated = skill if created and not skill["enabled"] else self._undo_custom_skill_version(
+                db, skill, write_id, created=created)
             write["revoked"] = True
+            db.execute("UPDATE custom_skill_changes SET undone = 1 WHERE id = ?", (write_id,))
             db.execute("UPDATE conversation_messages SET meta_json = ? WHERE id = ?",
                        (json.dumps(meta, ensure_ascii=False), message_id))
             return updated
+
+    def _undo_custom_skill_version(self, db: sqlite3.Connection, skill: dict, version_id: str, *, created: bool) -> dict:
+        versions = db.execute(
+            "SELECT id, snapshot_json FROM custom_skill_versions WHERE skill_id = ? ORDER BY seq DESC LIMIT 2",
+            (skill["id"],),
+        ).fetchall()
+        if not versions or versions[0]["id"] != version_id:
+            raise user_skills.WriteConflict("这条做法后来又改过，不能直接撤销。可以到“设置 → 学习档案”里停用或删除它。")
+        if created:
+            fields = {"enabled": False}
+        else:
+            if len(versions) < 2:
+                raise user_skills.WriteConflict("找不到改之前的内容，不能撤销。可以到“设置 → 学习档案”里停用或删除它。")
+            fields = json.loads(versions[1]["snapshot_json"])
+        return self._replace_custom_skill(db, skill, fields, "undo")[0]
+
+    def record_custom_skill_use(self, student_id: str, skill_id: str, message_id: str | None = None) -> None:
+        """Counted once per reply, however often it is opened or the reply is resumed; the reply remembers what it used."""
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._custom_skill_row(db, student_id, skill_id)
+            message = self._skill_write_message(db, student_id, message_id) if message_id else None
+            if row is None:
+                return
+            if message is not None:
+                meta = json.loads(message["meta_json"])
+                used = meta.setdefault("used_skills", [])
+                if any(item["id"] == skill_id for item in used):
+                    return
+                # An addition carries the built-in skill's name; its own first sentence says more.
+                used.append({"id": skill_id, "name": row["description"] if row["extends"] else row["name"],
+                             "source": row["source"]})
+                db.execute("UPDATE conversation_messages SET meta_json = ? WHERE id = ?",
+                           (json.dumps(meta, ensure_ascii=False), message_id))
+            db.execute("UPDATE custom_skills SET use_count = use_count + 1, last_used_at = ? WHERE id = ?",
+                       (now(), skill_id))
+
+    def release_subject_skills(self, db: sqlite3.Connection, student_id: str, subject_id: str) -> None:
+        """A deleted space keeps its skills, switched off: a method for one course must not start applying everywhere."""
+        rows = db.execute("SELECT * FROM custom_skills WHERE student_id = ? AND subject_id = ?",
+                          (student_id, subject_id)).fetchall()
+        for row in rows:
+            db.execute("UPDATE custom_skills SET subject_id = NULL WHERE id = ?", (row["id"],))
+            if row["enabled"]:
+                self._replace_custom_skill(db, self._custom_skill(row), {"enabled": False}, "disable")
+
+    # ------------------------------------------------------------------ what the AI has learned
+
+    def skill_changes(self, student_id: str, limit: int, *, conversation_id: str | None = None,
+                      after: str | None = None) -> list[dict]:
+        """Newest first. ``wanted`` is read from the skill as it is now, so switching a method back on counts."""
+        with self.connection() as db:
+            rows = db.execute("""
+                SELECT c.*, s.enabled FROM custom_skill_changes c LEFT JOIN custom_skills s ON s.id = c.skill_id
+                WHERE c.student_id = ? AND (? IS NULL OR c.conversation_id = ?) AND (? IS NULL OR c.created_at > ?)
+                ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?
+            """, (student_id, conversation_id, conversation_id, after, after, limit)).fetchall()
+            return [{**{key: row[key] for key in ("id", "skill_id", "role", "subject_id", "action", "name", "summary",
+                                                  "quote", "conversation_id", "message_id", "created_at")},
+                     "wanted": bool(row["enabled"]) and not (row["undone"] and row["action"] != "create")}
+                    for row in rows]
+
+    def skill_writes(self, student_id: str, after: str) -> list[dict]:
+        """Notices written after ``after``, for conversations that are already open on screen."""
+        writes = []
+        for change in reversed(self.skill_changes(student_id, 50, after=after)):
+            write = next((item for item in self.message_meta(change["message_id"]).get("skill_writes", [])
+                          if item["id"] == change["id"]), None)
+            if write is not None:
+                writes.append({"conversation_id": change["conversation_id"], "message_id": change["message_id"],
+                               "created_at": change["created_at"], "write": write})
+        return writes
+
+    def begin_skill_review(self, student_id: str, conversation_id: str) -> None:
+        with self.connection() as db:
+            db.execute("INSERT OR IGNORE INTO skill_reviews_due(conversation_id, student_id) VALUES (?, ?)",
+                       (conversation_id, student_id))
+
+    def end_skill_review(self, conversation_id: str) -> None:
+        with self.connection() as db:
+            db.execute("DELETE FROM skill_reviews_due WHERE conversation_id = ?", (conversation_id,))
+
+    def skill_reviews_due(self) -> list[tuple[str, str]]:
+        with self.connection() as db:
+            return [(row[0], row[1]) for row in db.execute("SELECT student_id, conversation_id FROM skill_reviews_due")]
 
     def delete_custom_skill(self, student_id: str, skill_id: str) -> bool:
         with self.connection() as db:
@@ -2501,6 +2793,27 @@ class ChatStore:
         self.import_legacy()
         with self.connection() as db:
             return self._memories(db, student_id)
+
+    def space_gaps(self, student_id: str, subject_id: str) -> dict:
+        """一个空间当前的学情：没解决的误区和已掌握的数量，按当时的记录现算，误区解决后自然消失。"""
+        with self.connection() as db:
+            rows = db.execute(
+                "SELECT kind, topic, summary, status FROM learner_memories "
+                "WHERE student_id = ? AND subject_id = ? AND kind != 'preference' ORDER BY updated_at DESC, id",
+                (student_id, subject_id),
+            ).fetchall()
+        gaps = sorted((row for row in rows if row["kind"] == "misconception" and row["status"] != "resolved"),
+                      key=lambda row: GAP_ORDER.index(row["status"]) if row["status"] in GAP_ORDER else len(GAP_ORDER))
+        brief = {
+            "open_misconceptions": [
+                {"topic": row["topic"], "summary": row["summary"][:MAX_GAP_SUMMARY], "status": row["status"]}
+                for row in gaps[:MAX_SPACE_GAPS]
+            ],
+            "mastered_count": len(rows) - len(gaps),
+        }
+        if len(gaps) > MAX_SPACE_GAPS:
+            brief["not_shown"] = len(gaps) - MAX_SPACE_GAPS
+        return brief
 
     def relevant_memories(
         self, student_id: str, query: str, topic_key: str | None, subject_id: str | None,

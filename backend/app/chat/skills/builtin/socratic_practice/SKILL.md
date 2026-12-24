@@ -1,6 +1,8 @@
 ---
 name: socratic_practice
 description: 支线收到学习者作答、提示请求或需要分析错因时加载。
+title: 引导练习
+title_en: Guided practice
 kind: thread
 tools:
 - load_skill

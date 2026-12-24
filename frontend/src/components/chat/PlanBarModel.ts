@@ -12,15 +12,24 @@ export function isFinished(status: PlanStepStatus): boolean {
   return status === "done" || status === "skipped";
 }
 
-/** 只接受同一对话、且 version 比当前更大的计划事件；返回规范化后的计划，不接受时返回 null */
+/**
+ * 只接受和本对话有关、且比当前更新的计划事件；不接受时返回 null。
+ * 支线和主线可能共用一份计划：在任何一边勾掉一步，另一边也要跟着变。
+ */
 export function acceptPlanEvent(
   current: LearningPlan | null,
   detail: { conversationId?: string; plan?: LearningPlan } | null | undefined,
   conversationId: string | null,
 ): LearningPlan | null {
-  if (!conversationId || !detail?.plan || detail.conversationId !== conversationId) return null;
-  if (current && detail.plan.version <= current.version) return null;
-  return { ...detail.plan, conversationId };
+  if (!conversationId || !detail?.plan) return null;
+  const { plan } = detail;
+  const sameOwner = current?.ownerId === plan.ownerId;
+  if (detail.conversationId !== conversationId && plan.ownerId !== conversationId && !sameOwner
+    && !plan.steps.some((step) => step.threadId === conversationId)) return null;
+  if (current && sameOwner && plan.version <= current.version) return null;
+  // 已经在用主线的路线时，不换回支线自己以前那份
+  if (current && !sameOwner && current.steps.length > 0 && plan.ownerId === conversationId) return null;
+  return { ...plan, conversationId };
 }
 
 export function progressOf(plan: LearningPlan) {

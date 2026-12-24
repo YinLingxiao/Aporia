@@ -11,11 +11,18 @@ const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
   fileName: file,
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
+// 类型判断在 attachments.ts 里，读真实的那一份；它依赖的网络和配置用不到
+const attachments = { exports: {} };
+new Function('module', 'exports', 'require', ts.transpileModule(
+  fs.readFileSync(path.join(__dirname, '../src/lib/chat/attachments.ts'), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } },
+).outputText)(attachments, attachments.exports, () => ({}));
 const mod = { exports: {} };
 new Function('module', 'exports', 'require', js)(mod, mod.exports, name => {
   if (name.endsWith('.css')) return { default: {} };
   if (name === '@/lib/api/auth') return { USER_KEY: 'test-user' };
   if (name === '@/lib/config') return { API_BASE_URL: 'http://api.test' };
+  if (name === '@/lib/chat/attachments') return attachments.exports;
   if (name === '@/lib/cx') return { cx: (...parts) => parts.filter(Boolean).join(' ') };
   return require(name);
 });

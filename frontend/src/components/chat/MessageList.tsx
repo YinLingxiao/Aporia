@@ -4,29 +4,30 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import {
   ArrowDown, BookOpenCheck, Brain, CheckCircle2, ChevronDown, ChevronRight, ChevronUp,
   Circle, CircleAlert, CircleDashed, CircleStop, Dumbbell, FileDown, FileText, Pin, PinOff,
-  RotateCcw, Sparkles, Zap,
+  RotateCcw, Sparkles,
 } from "lucide-react";
 import type { StreamPhase } from "@/hooks/useChat";
 import { toApiError } from "@/lib/api/errors";
 import { chatApi } from "@/lib/chat/api";
-import { parseFileMarkers } from "@/lib/chat/attachments";
+import { materialToFile, parseFileMarkers } from "@/lib/chat/attachments";
 import { splitLeadingQuote } from "@/lib/chat/quote";
 import { createMaterialClient } from "@/lib/api/material-client";
-import type { ChatMessage, ContextSummary, ExecutionStatus, LearnerMemory, MemoryWriteItem, SkillWriteItem } from "@/lib/chat/types";
+import type { ChatMessage, ContextSummary, CustomSkill, ExecutionStatus, LearnerMemory, MemoryWriteItem, SkillWriteItem, StudySuggestion } from "@/lib/chat/types";
 import { clearMemoryWrites, readMemoryWrites, rememberRevokedMemoryWrite, storeMemoryWrites, withoutRevokedMemoryWrites } from "@/lib/chat/memoryWrites";
 import { isHiddenSystemMessage } from "@/lib/chat/wakeEvents";
 import { cx } from "@/lib/cx";
 import { useI18n } from "@/components/LanguageProvider";
-import type { MessageKey } from "@/lib/i18n";
+import { localeOf, type Language, type MessageKey } from "@/lib/i18n";
 import { useSmoothText } from "@/hooks/useSmoothText";
 import { fastForwardWidgets } from "@/lib/chat/smoothWidgets";
 import type { Problem, SourceReference } from "@/lib/types";
 import { CopyButton, Markdown, toCitationOpenRequest, type OpenCitation } from "./Markdown";
 import previewStyles from "../MaterialPreviewPanel.module.css";
-import { FileCard, kindFromName, openFileLibrary, recalledFile, rememberFile, scaleOf } from "./FileCard";
+import { FileCard, openFileLibrary, recalledFile, rememberFile, scaleOf } from "./FileCard";
 import { SELECTABLE_ATTR, SelectionToolbar } from "./SelectionToolbar";
 import { GeneratedFiles } from "./GeneratedFiles";
 import { ReasoningBlock } from "./ReasoningBlock";
+import { TaskList } from "./TaskList";
 import { WorkingIndicator } from "./WorkingIndicator";
 import { ThreadProposals } from "./ThreadProposals";
 import { VisionMarkedText } from "./widgets/ImageMarker";
@@ -36,12 +37,14 @@ import { WEB_SEARCH_TOOL } from "./WebSearchCard";
 import { CHEATSHEET_TOOL, RUN_CODE_TOOL, ToolResultWidget, hasToolResultWidget, isToolResultWidgetType } from "./ToolResultCards";
 import { ReviewProposalCard } from "./ReviewProposalCard";
 import { RouteDraftCard } from "./RouteDraftCard";
+import { StudySuggestionsCard } from "./StudySuggestionsCard";
 import { hasVisionMarker } from "./widgets/visionData";
 import { MessageNav } from "./MessageNav";
 import { navTurns } from "@/lib/chat/messageNav";
-import { MemoriesByIdContext } from "./widgets/memoryContext";
+import { MEMORY_CHANGED_EVENT, MemoriesByIdContext } from "./widgets/memoryContext";
 import { WidgetScopeContext } from "./widgets/widgetEvents";
 import styles from "./MessageList.module.css";
+import { scrollBehavior } from "@/lib/motion";
 
 const ASSESSMENT: Record<string, { labelKey: MessageKey; tone: string }> = {
   correct: { labelKey: "messages.assessment.correct", tone: styles.good },
@@ -66,42 +69,63 @@ const TOOL_LABELS: Record<string, string> = {
   create_document: "生成文件",
   edit_document: "修改文件",
   read_document: "读取文件",
+  learning_overview: "查看学情",
+  suggest_study: "整理学习建议",
+  skill_manage: "更新做法",
+  load_skill: "查看做法",
 };
+
+const ASSISTANT_HIDDEN_TOOLS = new Set(["learning_overview", "suggest_study"]);
 
 function onlyInferredChanges(changes: ChatMessage["memoryChanges"]): boolean {
   return changes.length > 0 && changes.every((change) =>
     change.memory.evidence.length > 0 && change.memory.evidence.every((item) => item.source === "inferred"));
 }
 
-function WriteNote({ label, title, icon, notice, children }: {
-  label: string;
+function WriteNote({ label, title, icon, notice, action, children }: {
+  label: ReactNode;
   title: string;
   icon: ReactNode;
   notice: string | null;
+  /** 不用展开就能点的操作 */
+  action?: ReactNode;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={styles.memoryWrite}>
-      <button
-        type="button"
-        className={cx(styles.note, styles.memoryWriteToggle)}
-        aria-expanded={open}
-        aria-label={title}
-        title={title}
-        onClick={() => setOpen((value) => !value)}
-      >
-        {icon}
-        {label}
-        {open ? <ChevronUp size={11} aria-hidden /> : <ChevronDown size={11} aria-hidden />}
-      </button>
+      <div className={styles.memoryWriteHead}>
+        <button
+          type="button"
+          className={cx(styles.note, styles.memoryWriteToggle)}
+          aria-expanded={open}
+          aria-label={title}
+          title={title}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {icon}
+          <span className={styles.memoryWriteLabel}>{label}</span>
+          {open ? <ChevronUp size={11} aria-hidden /> : <ChevronDown size={11} aria-hidden />}
+        </button>
+        {action}
+      </div>
       {open && <ul className={styles.memoryWriteList}>{children}</ul>}
       {notice && <p className={styles.memoryWriteNotice} role="status">{notice}</p>}
     </div>
   );
 }
 
-/** 回复下方的通用记忆写入提示 */
+const MEMORY_WRITE_LAYERS = {
+  USER: "messages.memoryWriteUser", MEMORY: "messages.memoryWriteMemory", SPACE: "messages.memoryWriteSpace",
+} as const;
+
+/** 一行提示里的正文：省掉「[关于我]」这类画像分类，展开后仍能看到 */
+function memoryWriteText(item: MemoryWriteItem): string {
+  const text = item.action === "remove" ? item.oldText ?? "" : item.content;
+  return item.layer === "USER" ? text.replace(/^\[[^\]]+\]\s*/, "") : text;
+}
+
+/** 回复下方的记忆写入提示：记住了什么，以及撤销 */
 function MemoryWriteNote({ conversationId, messageId, items }: {
   conversationId: string;
   messageId: string;
@@ -123,16 +147,21 @@ function MemoryWriteNote({ conversationId, messageId, items }: {
     if (cached.length) setWrites(cached);
   }, [conversationId, items, messageId]);
 
-  if (!writes.length) return null;
+  if (!writes.length) {
+    return notice ? <p className={cx(styles.memoryWrite, styles.memoryWriteNotice)} role="status">{notice}</p> : null;
+  }
 
-  const revoke = async (noteId: string) => {
+  const revoke = async (item: MemoryWriteItem) => {
     if (working) return;
+    const noteId = item.id;
     setWorking(noteId);
     setNotice(null);
     try {
-      await chatApi.deleteAgentMemory(noteId);
+      if (item.subjectId) await chatApi.revokeSpaceMemoryNote(item.subjectId, noteId);
+      else await chatApi.deleteAgentMemory(noteId);
+      window.dispatchEvent(new Event(MEMORY_CHANGED_EVENT));
       rememberRevokedMemoryWrite(conversationId, messageId, noteId);
-      const next = writes.filter((item) => item.id !== noteId);
+      const next = writes.filter((write) => write.id !== noteId);
       setWrites(next);
       if (next.length) storeMemoryWrites(conversationId, messageId, next);
       else clearMemoryWrites(conversationId, messageId);
@@ -144,17 +173,36 @@ function MemoryWriteNote({ conversationId, messageId, items }: {
     }
   };
 
+  const single = writes.length === 1 ? writes[0] : null;
+  const undo = (item: MemoryWriteItem) => (
+    <button
+      type="button"
+      className={styles.memoryWriteRevoke}
+      disabled={working !== null}
+      aria-label={`${t("messages.memoryWriteRevoke")}：${memoryWriteText(item)}`}
+      onClick={() => void revoke(item)}
+    >
+      {working === item.id ? t("messages.memoryWriteRevoking") : t("messages.memoryWriteRevoke")}
+    </button>
+  );
+  const label = single
+    ? t(single.action === "patch" ? "messages.memoryWrittenPatch"
+      : single.action === "remove" ? "messages.memoryWrittenRemove" : "messages.memoryWritten",
+    { content: memoryWriteText(single) })
+    : t("messages.memoryWrittenMany", { count: writes.length });
+
   return (
     <WriteNote
-      label={t("messages.memoryWritten")}
+      label={label}
       title={t("messages.memoryWriteAria")}
+      action={single ? undo(single) : undefined}
       icon={<Brain size={12} aria-hidden />}
       notice={notice}
     >
       {writes.map((item) => (
         <li key={item.id} className={styles.memoryWriteItem}>
           <span className={styles.memoryWriteLayer}>
-            {t(item.layer === "USER" ? "messages.memoryWriteUser" : "messages.memoryWriteMemory")}
+            {t(MEMORY_WRITE_LAYERS[item.layer])}
           </span>
           <span className={styles.memoryWriteText}>
             {item.sourceSpaces?.length ? (
@@ -162,29 +210,31 @@ function MemoryWriteNote({ conversationId, messageId, items }: {
                 {t("messages.memoryWritePromotion")} · {item.content.replace(/^跨科目薄弱点：/, "")}
                 <br />{t("messages.memoryWriteSourceSpaces")} · {item.sourceSpaces.join(" · ")}
               </>
-            ) : item.content}
+            ) : item.action === "remove" ? <del>{item.oldText}</del> : item.content}
+            {item.action === "patch" && item.oldText && (
+              <><br />{t("messages.memoryWriteBefore")} · {item.oldText}</>
+            )}
           </span>
-          <button
-            type="button"
-            className={styles.memoryWriteRevoke}
-            disabled={working !== null}
-            onClick={() => void revoke(item.id)}
-          >
-            {working === item.id ? t("messages.memoryWriteRevoking") : t("messages.memoryWriteRevoke")}
-          </button>
+          {!single && undo(item)}
         </li>
       ))}
     </WriteNote>
   );
 }
 
+const SKILL_WRITE_LABELS = {
+  create: "messages.methodLearned", patch: "messages.methodChanged", disable: "messages.methodStopped",
+} as const;
+
+/** 回复下方：AI 以后会照着做什么，以及撤销 */
 function SkillWriteNote({ messageId, item }: { messageId: string; item: SkillWriteItem }) {
   const { t } = useI18n();
   const [working, setWorking] = useState(false);
   const [undone, setUndone] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const revoked = undone || item.revoked;
-  const label = t(item.action === "create" ? "messages.skillCreated" : "messages.skillUpdated");
+  // 内置技能的补充没有自己的名字，直接说内容
+  const name = (item.extends ? item.description : item.name).replace(/[。.]$/, "");
 
   async function undo() {
     if (working || revoked) return;
@@ -202,24 +252,81 @@ function SkillWriteNote({ messageId, item }: { messageId: string; item: SkillWri
 
   return (
     <WriteNote
-      label={label}
-      title={t("messages.skillWriteAria", { name: item.name })}
+      label={revoked ? <del>{t(SKILL_WRITE_LABELS[item.action], { name })}</del> : t(SKILL_WRITE_LABELS[item.action], { name })}
+      title={t("messages.methodAria", { name })}
       icon={<Sparkles size={12} aria-hidden />}
-      notice={revoked ? t("messages.skillWriteRevoked") : notice}
+      notice={revoked ? t("messages.methodUndone") : notice}
+      action={!revoked && (
+        <button type="button" className={styles.memoryWriteRevoke} disabled={working}
+          aria-label={`${t("messages.memoryWriteRevoke")}：${name}`} onClick={() => void undo()}>
+          {t(working ? "messages.memoryWriteRevoking" : "messages.memoryWriteRevoke")}
+        </button>
+      )}
     >
       <li className={styles.memoryWriteItem}>
         <div className={styles.memoryWriteText}>
-          <strong>{item.name}</strong>
-          {item.action === "disable" && <> · {t("messages.skillDisabled")}</>}
-          {item.description && <><br />{item.description}</>}
-          <br /><span style={{ whiteSpace: "pre-wrap" }}>{item.content}</span>
+          {!item.extends && item.description && <>{item.description}<br /></>}
+          <span className={styles.methodText}>{item.content}</span>
         </div>
-        {!revoked && (
-          <button type="button" className={styles.memoryWriteRevoke} disabled={working} onClick={() => void undo()}>
-            {t(working ? "messages.memoryWriteRevoking" : "messages.memoryWriteRevoke")}
-          </button>
-        )}
       </li>
+    </WriteNote>
+  );
+}
+
+/** 点开后才读：显示的是这条做法现在的内容，可以当场停用 */
+function UsedSkill({ id }: { id: string }) {
+  const { t } = useI18n();
+  const [skill, setSkill] = useState<CustomSkill | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+  useEffect(() => {
+    let live = true;
+    chatApi.listCustomSkills()
+      .then((items) => { if (live) setSkill(items.find((item) => item.id === id) ?? null); })
+      .catch((reason) => { if (live) setError(toApiError(reason).message); });
+    return () => { live = false; };
+  }, [id]);
+
+  async function stop() {
+    setWorking(true);
+    setError(null);
+    try {
+      setSkill(await chatApi.updateCustomSkill(id, { enabled: false }));
+    } catch (reason) {
+      setError(toApiError(reason).message);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return (
+    <li className={styles.memoryWriteItem}>
+      <div className={styles.memoryWriteText}>
+        <span className={styles.methodText}>
+          {error ?? (skill === undefined ? "…" : skill === null ? t("messages.methodDeleted") : skill.content)}
+        </span>
+      </div>
+      {skill && (skill.enabled ? (
+        <button type="button" className={styles.memoryWriteRevoke} disabled={working} onClick={() => void stop()}>
+          {t("messages.methodStop")}
+        </button>
+      ) : <span>{t("messages.methodOff")}</span>)}
+    </li>
+  );
+}
+
+/** 回复下方：这次照着哪些学到的做法来 */
+function UsedSkillsNote({ skills }: { skills: Array<{ id: string; name: string }> }) {
+  const { t, lang } = useI18n();
+  const names = skills.map((item) => item.name.replace(/[。.]$/, "")).join(lang === "en" ? ", " : "、");
+  return (
+    <WriteNote
+      label={t("messages.methodUsed", { name: names })}
+      title={t("messages.methodAria", { name: names })}
+      icon={<Sparkles size={12} aria-hidden />}
+      notice={null}
+    >
+      {skills.map((item) => <UsedSkill key={item.id} id={item.id} />)}
     </WriteNote>
   );
 }
@@ -231,8 +338,9 @@ const PIN_KEY_PREFIX = "knowgap.pins.v1.";
 const SAVE_TO_PAGE_EVENT = "knowgap:save-to-page";
 
 /** 流式回复先过一道平滑显示，再交给 Markdown 渲染 */
-function SmoothMarkdown({ text, live, paused, sources, onOpenCitation }: {
+function SmoothMarkdown({ text, bubbles, live, paused, sources, onOpenCitation }: {
   text: string;
+  bubbles: boolean;
   live: boolean;
   paused: boolean;
   sources?: readonly SourceReference[];
@@ -243,17 +351,11 @@ function SmoothMarkdown({ text, live, paused, sources, onOpenCitation }: {
   // 平滑显示已追平时无需再扫描，与 fastForwardWidgets 的早退条件一致
   const display = paused || shown === text ? shown : fastForwardWidgets(shown, text);
   // 选区冻结时保留当前可见内容，解除选区后再显示定稿。
-  return <Markdown text={display} live={live || shown !== text} sources={sources} onOpenCitation={onOpenCitation} />;
+  return <Markdown text={display} bubbles={bubbles} live={live || shown !== text} sources={sources} onOpenCitation={onOpenCitation} />;
 }
 
 function isLongText(text: string): boolean {
   return text.length > FOLD_CHARS || text.split("\n").length > FOLD_LINES;
-}
-
-/** 粗略估算 token：中日韩字符约 0.75 token/字，其余约 4 字符 1 token（非计费口径） */
-function estimateTokens(text: string): number {
-  const cjk = (text.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g) ?? []).length;
-  return Math.max(1, Math.round(cjk * 0.75 + (text.length - cjk) / 4));
 }
 
 function readPins(conversationId: string): string[] {
@@ -273,6 +375,30 @@ function pinPreview(text: string, max = 30): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat || "（无文字内容）";
 }
 
+/** 隔了这么久再说话，就在中间标一次时间 */
+const TIME_GAP_MS = 60 * 60 * 1000;
+
+/** 气泡版式里居中的时间标记，如「昨天 14:36」；和上一条挨得近、或时间不合法时不显示 */
+function timeMark(messages: readonly ChatMessage[], index: number, lang: Language): string | null {
+  const at = new Date(messages[index].createdAt);
+  const previous = index > 0 ? Date.parse(messages[index - 1].createdAt) : NaN;
+  if (Number.isNaN(at.getTime()) || at.getTime() - previous < TIME_GAP_MS) return null;
+  const locale = localeOf(lang);
+  const time = at.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  const now = new Date();
+  const midnight = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const days = Math.round((midnight(now) - midnight(at)) / 86_400_000);
+  if (days === 0 || days === 1) {
+    const day = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-days, "day");
+    return `${day.charAt(0).toUpperCase()}${day.slice(1)} ${time}`;
+  }
+  const date = at.toLocaleDateString(locale, {
+    month: "short", day: "numeric", weekday: "short",
+    ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
+  return `${date} ${time}`;
+}
+
 interface MessageListProps {
   conversationId: string;
   messages: ChatMessage[];
@@ -286,6 +412,8 @@ interface MessageListProps {
   followNonce: number;
   /** 会话流顶部插槽（如学习空间的 Today 分割线与开场引导） */
   topSlot?: ReactNode;
+  /** 聊天气泡版式：AI 的每个自然段一个气泡（助理用）；默认是适合长讲解的通栏正文 */
+  bubbles?: boolean;
   onRegenerate: () => void;
   onStartExercise: (problemId: string) => void;
   onOpenMemories: (ids: string[]) => void;
@@ -296,8 +424,9 @@ interface MessageListProps {
   onResumeCheckpoint?: (messageId: string) => Promise<void>;
   onDecideTool?: (approvalId: string, allow: boolean) => void;
   onSendText?: (text: string) => Promise<boolean> | boolean;
-  onOpenWeakPoints?: () => void;
   onOpenCitation?: OpenCitation;
+  onReviewSuggestion?: (suggestion: StudySuggestion) => void;
+  onStudySuggestionsChange?: (conversationId: string, messageId: string, next: StudySuggestion[]) => void;
   /** 外层若提供导航回调可无刷新打开资料；未提供时复用既有视图恢复机制。 */
   onOpenFile?: (documentId: string, subjectId: string | null) => void;
   collapseLong?: boolean;
@@ -306,7 +435,7 @@ interface MessageListProps {
   showNav?: boolean;
 }
 
-const NEXT_LABEL = { quiz: "考考我", schedule: "排进日程", save_note: "存进笔记", weak_points: "看看我的薄弱点" } as const;
+const NEXT_LABEL = { quiz: "考考我", schedule: "排进日程", save_note: "存进笔记" } as const;
 const NEXT_TEXT = { quiz: "考考我", schedule: "把接下来的复习排进日程", save_note: "把刚才讲的存进笔记" } as const;
 
 function useSummaryCard() {
@@ -409,11 +538,11 @@ function ContextCompressedMarker({ summary }: { summary: string }) {
 }
 
 export function MessageList({
-  conversationId, messages, contextSummary, problems, memoriesById, conversationSubjectId, subjectNames, phase, followNonce, topSlot,
+  conversationId, messages, contextSummary, problems, memoriesById, conversationSubjectId, subjectNames, phase, followNonce, topSlot, bubbles = false,
   onRegenerate, onStartExercise, onOpenMemories, onOpenSummary, onDecideTool, onConfirmProposal, onResumeCheckpoint,
-  onSendText, onOpenWeakPoints, onOpenCitation, onOpenFile, collapseLong = true, scrollTarget, threadStates, showNav = false,
+  onSendText, onOpenCitation, onReviewSuggestion, onStudySuggestionsChange, onOpenFile, collapseLong = true, scrollTarget, threadStates, showNav = false,
 }: MessageListProps) {
-  const { t, tx } = useI18n();
+  const { t, tx, lang } = useI18n();
   const summaryCard = useSummaryCard();
   const compressionBoundary = contextSummary ? messages.findIndex((message) => message.seq > contextSummary.upToSeq) : -1;
   const compressionMarker = contextSummary && <ContextCompressedMarker key="context-compressed" summary={contextSummary.summary} />;
@@ -425,21 +554,18 @@ export function MessageList({
   useEffect(() => {
     if (!missingFileIds) return;
     let cancelled = false;
-    void createMaterialClient().list(conversationSubjectId ? { subjectId: conversationSubjectId } : { unassigned: true })
+    // 引用的资料可能来自其他空间，所以查全部
+    void createMaterialClient().list()
       .then((materials) => {
         if (cancelled) return;
         const wanted = new Set(missingFileIds.split(","));
         for (const material of materials) {
-          if (!wanted.has(material.id)) continue;
-          const kind = kindFromName(material.title);
-          rememberFile({ id: material.id, name: material.title, kind, units: material.pageCount,
-            unitLabel: kind === "pptx" ? "张幻灯片" : kind === "xlsx" ? "个工作表" : kind === "docx" ? "节" : "页",
-            chars: 0, outline: [], subjectId: material.subjectId ?? null, notes: [] });
+          if (wanted.has(material.id)) rememberFile(materialToFile(material));
         }
         refreshFileMetadata((version) => version + 1);
       }).catch(() => { /* 资料服务暂不可用时仍显示文件名与类型 */ });
     return () => { cancelled = true; };
-  }, [conversationSubjectId, missingFileIds]);
+  }, [missingFileIds]);
   const [settledPrompts, setSettledPrompts] = useState<Set<string>>(new Set());
   const [sentActions, setSentActions] = useState<Set<string>>(new Set());
   const [pendingActions, setPendingActions] = useState<Set<string>>(new Set());
@@ -476,7 +602,7 @@ export function MessageList({
     const target = scrollRef.current?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(messageId)}"]`);
     if (!target) return;
     following.current = false;
-    target.scrollIntoView({ block: "start", behavior: "smooth" });
+    target.scrollIntoView({ block: "start", behavior: scrollBehavior() });
     target.classList.add(styles.flash);
     window.setTimeout(() => target.classList.remove(styles.flash), 1600);
   };
@@ -489,7 +615,8 @@ export function MessageList({
 
   /** 超长且非流式的消息可折叠；用户长消息默认折叠，AI 回复默认展开 */
   const foldState = (message: ChatMessage) => {
-    if (!collapseLong) return { long: false, folded: false };
+    // 气泡已经把长回复拆短了，只折叠用户贴进来的长文本
+    if (!collapseLong || (bubbles && message.role === "assistant")) return { long: false, folded: false };
     const long = message.status !== "streaming" && message.content !== "" && isLongText(message.content);
     const folded = long && (foldOverride[message.id] ?? message.role === "user");
     return { long, folded };
@@ -553,9 +680,7 @@ export function MessageList({
     if (!target) return;
     following.current = false;
     setShowJump(true);
-    const reduced = document.documentElement.dataset.motion === "reduced"
-      || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    target.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+    target.scrollIntoView({ block: "center", behavior: scrollBehavior() });
     target.classList.add(styles.flash);
     const timer = window.setTimeout(() => target.classList.remove(styles.flash), 1600);
     return () => window.clearTimeout(timer);
@@ -566,6 +691,20 @@ export function MessageList({
     setShowJump(false);
     toBottom();
   }, [followNonce, conversationId, toBottom]);
+
+  // 只有刚发出和正在生成的这一轮淡入上移；打开旧对话时不整屏一起动
+  const rows = useRef<{ conversationId: string | null; known: Set<string>; fresh: Set<string> }>(null);
+  if (rows.current?.conversationId !== conversationId) {
+    const firstRound = phase !== null && messages.length <= 2;
+    rows.current = { conversationId, known: new Set(firstRound ? [] : messages.map((message) => message.id)), fresh: new Set() };
+  }
+  messages.forEach((message, index) => {
+    const { known, fresh } = rows.current!;
+    if (known.has(message.id)) return;
+    known.add(message.id);
+    if (phase !== null && index >= messages.length - 2) fresh.add(message.id);
+  });
+  const enter = (id: string) => rows.current!.fresh.has(id) && styles.rowEnter;
 
   const eventIds = new Set(messages.filter((message) => message.role === "user" && message.systemEvent)
     .map((message) => message.id));
@@ -588,7 +727,7 @@ export function MessageList({
     <MemoriesByIdContext.Provider value={memoriesById}>
     <div className={styles.wrap}>
       <div ref={scrollRef} className={styles.scroll} onScroll={onScroll}>
-        <div ref={listRef} className={styles.list} role="log" aria-live="polite" aria-relevant="additions">
+        <div ref={listRef} className={cx(styles.list, bubbles && styles.bubbleList)} role="log" aria-live="polite" aria-relevant="additions">
           {topSlot}
           {fileNavigationError && <p className={styles.fileNavigationError} role="alert">{fileNavigationError}</p>}
           {pinnedMessages.length > 0 && (
@@ -625,26 +764,45 @@ export function MessageList({
               const attempt = message.attempt ? ASSESSMENT[message.attempt.assessment] : null;
               const userFold = foldState({ ...message, content: body });
               const userPinned = pinnedIds.includes(message.id);
+              const userActions = (
+                <div className={bubbles ? styles.bubbleIcons : styles.plain}>
+                  <button
+                    className={cx(styles.action, userPinned && styles.actionOn)}
+                    onClick={() => togglePin(message.id)}
+                    aria-pressed={userPinned}
+                    aria-label={userPinned ? t("messages.unpin") : t("messages.pin")}
+                    title={userPinned ? t("messages.unpinTitle") : t("messages.pinTitle")}
+                  >
+                    {userPinned ? <PinOff size={13} aria-hidden /> : <Pin size={13} aria-hidden />}
+                    <span>{userPinned ? t("messages.unpin") : t("messages.pin")}</span>
+                  </button>
+                  <CopyButton text={message.content} className={styles.action} />
+                </div>
+              );
               return (
-                <div key={message.id} data-msg-id={message.id} className={cx(styles.row, styles.userRow)}>
+                <div key={message.id} data-msg-id={message.id} className={cx(styles.row, styles.userRow, enter(message.id))}>
                   {files.length > 0 && <div className={styles.userFiles} role="list" aria-label={t("messages.attachments")}>
                     {files.map((file) => {
                       const attachment = recalledFile(file.id);
                       return <FileCard key={file.id} name={attachment?.name ?? file.name} kind={attachment?.kind}
                         scale={attachment ? scaleOf(attachment) : undefined} notes={attachment?.notes} onOpen={() => {
-                          if (onOpenFile) { onOpenFile(file.id, conversationSubjectId); return; }
+                          const home = attachment ? attachment.subjectId : conversationSubjectId;
+                          if (onOpenFile) { onOpenFile(file.id, home); return; }
                           if (phase === "connecting" || phase === "streaming") {
                             setFileNavigationError(t("messages.fileNavWait"));
                             return;
                           }
-                          try { openFileLibrary(conversationSubjectId); }
+                          try { openFileLibrary(home); }
                           catch (error) { setFileNavigationError(error instanceof Error ? error.message : t("messages.fileNavFallback")); }
                         }} />;
                     })}
                   </div>}
-                  {body && <div className={cx(styles.userBubble, userFold.folded && styles.folded)}>
-                    {quoted?.quote && <div className={styles.userQuote}><Markdown text={quoted.quote} renderWidgets={false} /></div>}
-                    {hasVisionMarker(text) ? <VisionMarkedText text={text} /> : text}
+                  {body && <div className={bubbles ? styles.userBubbleRow : styles.plain}>
+                    {bubbles && userActions}
+                    <div className={cx(styles.userBubble, userFold.folded && styles.folded)}>
+                      {quoted?.quote && <div className={styles.userQuote}><Markdown text={quoted.quote} renderWidgets={false} /></div>}
+                      {hasVisionMarker(text) ? <VisionMarkedText text={text} /> : text}
+                    </div>
                   </div>}
                   {(message.dispatchedThreads ?? []).map(({ threadId }) => {
                     const state = threadStates?.[threadId];
@@ -696,16 +854,7 @@ export function MessageList({
                         {message.memoryChanges.length > 1 && t("messages.memoryMore", { count: message.memoryChanges.length })}
                       </button>
                     )}
-                    <button
-                      className={cx(styles.action, userPinned && styles.actionOn)}
-                      onClick={() => togglePin(message.id)}
-                      aria-pressed={userPinned}
-                      title={userPinned ? t("messages.unpinTitle") : t("messages.pinTitle")}
-                    >
-                      {userPinned ? <PinOff size={13} aria-hidden /> : <Pin size={13} aria-hidden />}
-                      <span>{userPinned ? t("messages.unpin") : t("messages.pin")}</span>
-                    </button>
-                    <CopyButton text={message.content} className={styles.action} />
+                    {!(bubbles && body) && userActions}
                   </div>
                 </div>
               );
@@ -717,7 +866,7 @@ export function MessageList({
                 <div key={message.id} data-msg-id={message.id} data-thread-summary={card.threadId} className={styles.row}>
                   {showNewDivider && (
                     <div className={styles.newLine} aria-hidden>
-                      <span>New</span>
+                      <span>{tx("以下是新消息")}</span>
                     </div>
                   )}
                   <button
@@ -743,9 +892,12 @@ export function MessageList({
             const widgetCalls = message.toolCalls.filter((call) => isToolResultWidgetType(call.name));
             const activeWidgets = widgetCalls.filter((call) => hasToolResultWidget(call, streaming, conversationSubjectId));
             const visibleTools = message.toolCalls.filter((call) => ![
-              "dispatch_thread", "propose_threads", "report_progress", "exercise_reference", "plan_steps", "update_plan",
+              "dispatch_thread", "propose_threads", "report_progress", "exercise_reference", "plan_steps", "update_plan", "task_list",
               "propose_review",
-            ].includes(call.name) && !AGENDA_TOOLS.has(call.name) && !activeWidgets.includes(call));
+            ].includes(call.name) && !ASSISTANT_HIDDEN_TOOLS.has(call.name) && !AGENDA_TOOLS.has(call.name) && !activeWidgets.includes(call));
+            const runningAssistantTool = streaming
+              ? message.toolCalls.find((call) => !call.output && ASSISTANT_HIDDEN_TOOLS.has(call.name))
+              : undefined;
             const runningTool = streaming ? message.toolCalls.find((call) => !call.output && (
               visibleTools.includes(call) || call.name === RUN_CODE_TOOL || call.name === CHEATSHEET_TOOL
             )) : undefined;
@@ -761,10 +913,10 @@ export function MessageList({
             const pinned = pinnedIds.includes(message.id);
             const finished = message.status === "complete" && message.content !== "";
             return (
-              <div key={message.id} data-msg-id={message.id} className={cx(styles.row, styles.assistantRow)}>
+              <div key={message.id} data-msg-id={message.id} className={cx(styles.row, styles.assistantRow, enter(message.id))}>
                 {showNewDivider && (
                   <div className={styles.newLine} aria-hidden>
-                    <span>New</span>
+                    <span>{tx("以下是新消息")}</span>
                   </div>
                 )}
                 {planMarks.length > 0 && (
@@ -779,9 +931,12 @@ export function MessageList({
                     ))}
                   </div>
                 )}
+                {message.taskList && <TaskList tasks={message.taskList} live={streaming} />}
                 {message.toolContextSummary && <ContextCompressedMarker summary={message.toolContextSummary} />}
                 {[...agendaCalls, ...webCalls, ...resultCalls].map((call) => (
-                  <ToolResultWidget key={call.id} call={call} live={streaming} subjectId={conversationSubjectId} />
+                  <div key={call.id} className={bubbles ? styles.bubbleTool : styles.plain}>
+                    <ToolResultWidget call={call} live={streaming} subjectId={conversationSubjectId} />
+                  </div>
                 ))}
                 {message.reviewProposal && (
                   <ReviewProposalCard
@@ -840,14 +995,15 @@ export function MessageList({
                   <ReasoningBlock text={message.reasoning} streaming={streaming} answering={message.content !== ""} />
                 )}
                 {message.content ? (
-                  <>
+                  <div className={bubbles ? styles.bubbleBlock : undefined}>
                     <div
-                      className={cx(streaming && styles.streaming, fold.folded && styles.folded)}
+                      className={cx(streaming && styles.streaming, bubbles && styles.bubbles, fold.folded && styles.folded)}
                       {...{ [SELECTABLE_ATTR]: "" }}
-                      {...(finished && message.content.length >= 80 ? { "data-coachmark": "select" } : {})}
+                      {...(finished && !bubbles && message.content.length >= 80 ? { "data-coachmark": "select" } : {})}
                     >
                       <SmoothMarkdown
                         text={message.content}
+                        bubbles={bubbles}
                         live={streaming}
                         paused={readingSelection}
                         sources={message.sources}
@@ -864,10 +1020,57 @@ export function MessageList({
                         {fold.folded ? t("messages.expand") : t("messages.collapse")}
                       </button>
                     )}
-                  </>
+                    {bubbles && !streaming && message.status !== "failed" && (
+                      <div className={cx(styles.bubbleIcons, styles.bubbleActions)} role="group" aria-label={t("messages.messageActions")}>
+                        <CopyButton text={message.content} className={styles.action} />
+                        <button
+                          type="button"
+                          className={cx(styles.action, pinned && styles.actionOn)}
+                          onClick={() => togglePin(message.id)}
+                          aria-pressed={pinned}
+                          aria-label={pinned ? t("messages.unpin") : t("messages.pin")}
+                          title={pinned ? t("messages.unpinTitle") : t("messages.pinTitle")}
+                        >
+                          {pinned ? <PinOff size={13} aria-hidden /> : <Pin size={13} aria-hidden />}
+                        </button>
+                        {isLast && (
+                          <button
+                            type="button"
+                            className={styles.action}
+                            onClick={onRegenerate}
+                            disabled={phase !== null && phase !== "analyzing"}
+                            aria-label={t("messages.regenerate")}
+                            title={t("messages.regenerate")}
+                          >
+                            <RotateCcw size={13} aria-hidden />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 ) : streaming && !message.reasoning ? (
-                  <WorkingIndicator label={runningTool ? t("messages.thinkingTool", { name: tx(TOOL_LABELS[runningTool.name] ?? runningTool.name) }) : t("messages.thinking")} />
+                  <div className={bubbles ? styles.typing : styles.plain}>
+                    <WorkingIndicator label={runningAssistantTool
+                      ? tx("正在查看学情")
+                      : runningTool
+                        ? t("messages.thinkingTool", { name: tx(TOOL_LABELS[runningTool.name] ?? runningTool.name) })
+                        : t("messages.thinking")} />
+                  </div>
                 ) : null}
+
+                {/* 放在正文之后：先看到结论再看卡片，回复完成时也不会把正文往下顶 */}
+                {!streaming && message.studySuggestions?.length > 0 && (
+                  <div key={`${conversationId}:${message.id}`} className={bubbles ? styles.bubbleCard : styles.plain}>
+                    <StudySuggestionsCard
+                      conversationId={conversationId}
+                      messageId={message.id}
+                      suggestions={message.studySuggestions}
+                      disabled={message.status !== "complete"}
+                      onReview={onReviewSuggestion}
+                      onSuggestionsChange={onStudySuggestionsChange}
+                    />
+                  </div>
+                )}
 
                 {message.files && message.files.length > 0 && <GeneratedFiles files={message.files} />}
 
@@ -918,7 +1121,6 @@ export function MessageList({
                       {(message.nextActions ?? []).filter((action) => {
                         if (sentActions.has(`${message.id}:${action}`)) return false;
                         if ((action === "schedule" || action === "save_note") && summaryCard) return false;
-                        if (action === "weak_points") return Boolean(onOpenWeakPoints);
                         return Boolean(onSendText);
                       }).map((action) => (
                         <button
@@ -930,8 +1132,7 @@ export function MessageList({
                             const key = `${message.id}:${action}`;
                             setPendingActions((current) => new Set(current).add(key));
                             try {
-                              const accepted = action === "weak_points" ? (onOpenWeakPoints?.(), true)
-                                : await onSendText?.(tx(NEXT_TEXT[action]));
+                              const accepted = await onSendText?.(tx(NEXT_TEXT[action]));
                               if (accepted) setSentActions((current) => new Set(current).add(key));
                             } finally {
                               setPendingActions((current) => { const next = new Set(current); next.delete(key); return next; });
@@ -984,6 +1185,7 @@ export function MessageList({
                   messageId={message.id}
                   items={message.memoryWrites}
                 />
+                {!streaming && message.usedSkills && message.usedSkills.length > 0 && <UsedSkillsNote skills={message.usedSkills} />}
                 {!streaming && message.skillWrites?.map((item) => (
                   <SkillWriteNote key={item.id} messageId={message.id} item={item} />
                 ))}
@@ -1012,7 +1214,7 @@ export function MessageList({
                         {t("messages.exerciseSuggest", { title: suggested.title })}
                       </button>
                     )}
-                    {message.content && message.status !== "failed" && (
+                    {!bubbles && message.content && message.status !== "failed" && (
                       <div className={styles.actionGroup} role="group" aria-label={t("messages.messageActions")}>
                         <CopyButton text={message.content} className={styles.action} />
                         <button
@@ -1036,24 +1238,24 @@ export function MessageList({
                         )}
                       </div>
                     )}
-                    {isLast && message.status !== "failed" && (
+                    {isLast && message.status !== "failed" && !(bubbles && message.content) && (
                       <button className={styles.action} onClick={onRegenerate} disabled={phase !== null && phase !== "analyzing"}>
                         <RotateCcw size={13} aria-hidden />
                         <span>{t("messages.regenerate")}</span>
                       </button>
                     )}
-                    {finished && (
-                      <span className={styles.tokenNote} title={t("messages.tokenNote")}>
-                        <Zap size={11} aria-hidden />
-                        ~{estimateTokens(message.content)} tokens
-                        {message.toolCalls.length > 0 && t("messages.toolCountSuffix", { count: message.toolCalls.length })}
-                      </span>
-                    )}
                   </div>
                 )}
               </div>
             );
-          }).flatMap((row, index) => index === compressionBoundary ? [compressionMarker, row] : [row])}
+          }).flatMap((row, index) => {
+            const time = bubbles && row ? timeMark(messages, index, lang) : null;
+            return [
+              ...(index === compressionBoundary ? [compressionMarker] : []),
+              ...(time ? [<p key={`time-${messages[index].id}`} className={styles.timeMark}>{time}</p>] : []),
+              row,
+            ];
+          })}
           {compressionBoundary < 0 && compressionMarker}
           {last?.role === "user" && phase === null && (
             <div className={cx(styles.row, styles.assistantRow)}>

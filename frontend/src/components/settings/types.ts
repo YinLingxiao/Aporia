@@ -46,6 +46,8 @@ export interface ModelTestResult {
 
 export interface SettingsDialogProps {
   source: DataSource;
+  /** 已经关掉，正在淡出 */
+  leaving?: boolean;
   health: HealthState;
   studentId: string;
   modelSignal: ModelSignal;

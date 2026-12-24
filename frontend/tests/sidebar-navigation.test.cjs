@@ -60,6 +60,7 @@ async function setup(t, { lang = "zh", narrow = false, rejectPanelWrite = false,
   };
   const dependencies = {
     "@/components/LanguageProvider": { useI18n: () => i18n },
+    "@/hooks/useSkillWrites": { useSkillWrites: noop },
     "@/hooks/useChat": { useChat: () => chat },
     "@/hooks/useUploads": { uploadQueue: { watch: () => noop } },
     "@/lib/api/ai-config": { getAIConfig: async () => ({ configured: true }) },
@@ -110,15 +111,16 @@ async function setup(t, { lang = "zh", narrow = false, rejectPanelWrite = false,
   const tree = await mount(t, strict ? h(React.StrictMode, null, h(BrowserSetup)) : h(BrowserSetup));
   const get = (name, value) => all(tree, (node) => node.getAttribute(name) === value)[0];
   const sidebar = get("aria-label", i18n.t("sidebar.label"));
-  const visibleMode = () => all(sidebar, (node) => node.getAttribute("aria-selected") === "true")[0].getAttribute("data-mode");
+  const visibleMode = () => all(sidebar, (node) => node.getAttribute("aria-selected") === "true")[0]?.getAttribute("data-mode");
   const byLabel = (label) => all(sidebar, (node) => node.getAttribute("aria-label") === label)[0];
   const spaceButton = (space) => all(sidebar, (node) => node.tagName === "BUTTON" && node.getAttribute("title") === space.name)[0];
   const switchMode = (mode) => click(get("data-mode", mode));
+  const spaceToggle = (space) => buttons(spaceButton(space).parentNode).find((node) => node.getAttribute("aria-expanded") !== null);
   const entries = (space) => {
-    const id = spaceButton(space).getAttribute("aria-controls");
+    const id = spaceToggle(space)?.getAttribute("aria-controls");
     return id ? buttons(get("id", id)) : [];
   };
-  return { tree, chat, sidebar, get, byLabel, visibleMode, spaceButton, switchMode, entries };
+  return { tree, chat, sidebar, get, byLabel, visibleMode, spaceButton, spaceToggle, switchMode, entries };
 }
 
 const buttons = (tree) => all(tree, (node) => node.tagName === "BUTTON");
@@ -133,35 +135,35 @@ const [algebra, probability, emptySpace] = spaces;
 test("learning space disclosures retain independent session state and list only their own threads", async (t) => {
   const app = await setup(t);
   await app.switchMode("learn");
-  assert.equal(app.spaceButton(algebra).getAttribute("aria-expanded"), "false");
+  assert.equal(app.spaceToggle(algebra).getAttribute("aria-expanded"), "false");
   assert.ok(app.byLabel("有待处理支线"));
   assert.equal(all(app.sidebar, (node) => node.getAttribute("aria-label") === "有待处理支线").length, 1);
-  await click(app.spaceButton(algebra));
-  assert.equal(app.spaceButton(algebra).getAttribute("aria-expanded"), "true");
-  assert.deepEqual(texts(app.entries(algebra)), ["进入空间主线", "支线 · 秩与零空间", "支线 · 特征向量练习"]);
+  await click(app.spaceToggle(algebra));
+  assert.equal(app.spaceToggle(algebra).getAttribute("aria-expanded"), "true");
+  assert.deepEqual(texts(app.entries(algebra)), ["支线 · 秩与零空间", "支线 · 特征向量练习"]);
   assert.equal(app.get("data-conversation", algebra.mainConversationId), undefined);
-  await click(app.spaceButton(probability));
-  await click(app.spaceButton(emptySpace));
-  assert.deepEqual(texts(app.entries(probability)), ["进入空间主线", "支线 · 条件独立"]);
-  assert.deepEqual(texts(app.entries(emptySpace)), ["进入空间主线"]);
-  await click(app.spaceButton(algebra));
-  assert.equal(app.spaceButton(algebra).getAttribute("aria-expanded"), "false");
+  await click(app.spaceToggle(probability));
+  assert.deepEqual(texts(app.entries(probability)), ["支线 · 条件独立"]);
+  // 没有支线的空间没有可展开的箭头
+  assert.equal(app.spaceToggle(emptySpace), undefined);
+  await click(app.spaceToggle(algebra));
+  assert.equal(app.spaceToggle(algebra).getAttribute("aria-expanded"), "false");
   assert.equal(app.entries(algebra).length, 0);
   await app.switchMode("chat");
   await app.switchMode("learn");
-  assert.equal(app.spaceButton(algebra).getAttribute("aria-expanded"), "false");
-  assert.equal(app.spaceButton(probability).getAttribute("aria-expanded"), "true");
+  assert.equal(app.spaceToggle(algebra).getAttribute("aria-expanded"), "false");
+  assert.equal(app.spaceToggle(probability).getAttribute("aria-expanded"), "true");
 });
 
-test("opening the space main line enters that subject and closes the narrow sidebar", async (t) => {
+test("clicking a space name enters that subject and closes the narrow sidebar", async (t) => {
   const app = await setup(t, { narrow: true });
   const aside = app.sidebar.parentNode.parentNode;
   assert.equal(aside.getAttribute("aria-hidden"), "true");
   await click(app.get("aria-label", "展开侧栏"));
   await app.switchMode("learn");
-  await click(app.spaceButton(algebra));
+  await click(app.spaceToggle(algebra));
   assert.equal(aside.getAttribute("aria-hidden"), null);
-  await click(app.entries(algebra)[0]);
+  await click(app.spaceButton(algebra));
   assert.equal(app.get("data-conversation", algebra.mainConversationId).getAttribute("data-space"), algebra.id);
   assert.equal(aside.getAttribute("aria-hidden"), "true");
   assert.deepEqual(calls(app.chat.openConversation), []);
@@ -171,9 +173,9 @@ for (const rejectPanelWrite of [false, true]) {
   test(`sidebar opens threads in their space from the home view, the same space and another space${rejectPanelWrite ? " when panel storage is full" : ""}`, async (t) => {
     const app = await setup(t, { rejectPanelWrite, strict: rejectPanelWrite });
     await app.switchMode("learn");
-    await click(app.spaceButton(algebra));
-    await click(app.spaceButton(probability));
-    for (const [space, entry, thread] of [[algebra, 1, "rank"], [algebra, 2, "vectors"], [probability, 1, "conditional"]]) {
+    await click(app.spaceToggle(algebra));
+    await click(app.spaceToggle(probability));
+    for (const [space, entry, thread] of [[algebra, 0, "rank"], [algebra, 1, "vectors"], [probability, 0, "conditional"]]) {
       app.chat.loadConversation.mock.resetCalls();
       await click(app.entries(space)[entry]);
       assert.equal(app.get("data-conversation", thread).getAttribute("data-space"), space.id);
@@ -189,20 +191,19 @@ for (const [lang, toolLabels, sortLabel, removedMemoryLabels] of [
   ["zh", ["日程", "资料", "搜索"], "选择排序方式", ["记忆", "学习记忆"]],
   ["en", ["Agenda", "Materials", "Search"], "Choose sort order", ["Memories", "Learning memory"]],
 ]) {
-  test(`the three ${lang} tool buttons share one row and main UI omits the learning memory entry`, async (t) => {
+  test(`the ${lang} entries are listed one per row and main UI omits the learning memory entry`, async (t) => {
     const app = await setup(t, { lang });
     for (const mode of ["chat", "learn"]) {
       await app.switchMode(mode);
       const top = app.get("class", "topArea");
       const listHeader = app.get("class", "listHeader");
-      const toolRow = app.byLabel(toolLabels[0]).parentNode;
-      const tools = buttons(toolRow);
-      assert.equal(toolRow.parentNode, top);
-      assert.deepEqual(tools.map((button) => button.getAttribute("aria-label")), toolLabels);
-      assert.deepEqual(tools.map((button) => button.getAttribute("title")), toolLabels);
-      assert.deepEqual(texts(tools), ["", "", ""]);
+      const navList = app.get("class", "navList");
+      const tools = buttons(navList);
+      assert.equal(navList.parentNode, top);
+      // 全部学习空间只在「学习」里多出来，接在同一列末尾
+      assert.deepEqual(texts(tools), mode === "learn" ? [...toolLabels, lang === "zh" ? "全部学习空间" : "All learning spaces"] : toolLabels);
       for (const label of toolLabels) {
-        const matching = buttons(app.sidebar).filter((button) => button.getAttribute("aria-label") === label || button.textContent === label);
+        const matching = buttons(app.sidebar).filter((button) => button.textContent === label);
         assert.equal(matching.length, 1);
       }
       for (const label of removedMemoryLabels) {
@@ -214,11 +215,17 @@ for (const [lang, toolLabels, sortLabel, removedMemoryLabels] of [
       await click(tools[0]);
       assert.ok(app.get("name", "agenda"));
       assert.equal(tools[0].getAttribute("aria-current"), "page");
-      assert.equal(app.visibleMode(), mode);
+      // 主区域是日程时，对话 / 学习都不该还亮着
+      assert.equal(app.visibleMode(), undefined);
 
       await click(tools[1]);
       assert.ok(app.get("name", "materials"));
       assert.equal(tools[1].getAttribute("aria-current"), "page");
+      assert.equal(app.visibleMode(), undefined);
+
+      // 再点原来那一栏就回去
+      await app.switchMode(mode);
+      assert.equal(app.get("name", "materials"), undefined);
       assert.equal(app.visibleMode(), mode);
     }
   });
@@ -226,7 +233,7 @@ for (const [lang, toolLabels, sortLabel, removedMemoryLabels] of [
 
 test("top search uses the current mode and Escape clears it and restores focus", async (t) => {
   const app = await setup(t);
-  const trigger = app.byLabel("搜索");
+  const trigger = buttons(app.sidebar).find((button) => button.textContent === "搜索");
   await click(trigger);
   const searchField = () => app.byLabel("搜索对话和学习空间");
   assert.equal(document.activeElement, searchField());

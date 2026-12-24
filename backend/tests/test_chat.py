@@ -20,6 +20,10 @@ def is_space_memory_call(messages) -> bool:
     return bool(messages) and "本空间的 Memory.md" in str(messages[0].get("content", ""))
 
 
+def is_skill_review_call(messages) -> bool:
+    return bool(messages) and str(messages[0].get("content", "")).startswith("你在复盘用户最近的一段学习对话")
+
+
 class FakeChat:
     """测试用模型。整理 Memory.md 的 JSON 调用走单独的 space_memory 队列（默认返回空操作），
     不占用 analyses、也不记进 analysis_calls，所以支线合并带来的后台调用不会打乱其他测试的顺序。
@@ -44,11 +48,27 @@ class FakeChat:
         async def complete_json(self, messages, _own=own):
             if is_space_memory_call(messages):
                 return FakeChat._space_memory_reply(self, messages)
+            if is_skill_review_call(messages):
+                return FakeChat._skill_review_reply(self, messages)
             if messages and messages[0].get("content", "").startswith("判断给定候选误区"):
                 return await self._promotion_reply(messages)
             return await _own(self, messages)
 
         cls.complete_json = complete_json
+
+    def _skill_review_reply(self, messages):
+        """复盘技能的后台调用走 skill_reviews 队列，默认什么都不存。"""
+        if not hasattr(self, "skill_review_calls"):
+            self.skill_review_calls = []
+        payload = json.loads(messages[1]["content"])
+        if len(messages) > 2:  # asked to put a refused answer right
+            payload["correction"] = messages[-1]["content"]
+        self.skill_review_calls.append(payload)
+        queue = getattr(self, "skill_reviews", None)
+        result = queue.pop(0) if queue else {"change": None}
+        if isinstance(result, Exception):
+            raise result
+        return result(payload) if callable(result) else result
 
     def _space_memory_reply(self, messages):
         if not hasattr(self, "space_memory_calls"):
@@ -79,6 +99,8 @@ class FakeChat:
     async def complete_json(self, messages):
         if is_space_memory_call(messages):
             return self._space_memory_reply(messages)
+        if is_skill_review_call(messages):
+            return self._skill_review_reply(messages)
         if messages and messages[0].get("content", "").startswith("判断给定候选误区"):
             return await self._promotion_reply(messages)
         self.analysis_calls.append(json.loads(messages[-1]["content"]))

@@ -69,7 +69,8 @@ test('first-time user sees step 1 profile setup with avatar, name, demo and skip
     onDemo: noop,
     onSkip: noop,
   }));
-  assert.match(html, /欢迎来到 Aporia/);
+  assert.match(html, /你好，我是 Aporia。/);
+  assert.ok(html.indexOf('我该怎么叫你？') < html.indexOf('例如：小林'), 'the AI asks before the form');
   assert.match(html, /认识你/);
   assert.match(html, /接入模型/);
   assert.match(html, /怎么称呼你/);
@@ -92,20 +93,20 @@ test('a failed model call explains itself and leads to connecting a model', () =
   assert.ok(html.indexOf('去连接模型') < html.indexOf('>重试<'));
 });
 
-test('checklist has five tasks with space creation first and existing space checked', () => {
+test('the checklist is one line with progress and the next step', () => {
   const render = (hasSpace) => renderToStaticMarkup(React.createElement(GettingStarted, {
     userId: 'test', hasSpace, onCreateSpace: noop, onExplain: noop, onQuiz: noop,
     onSchedule: noop, onSheet: noop,
   }));
   const empty = render(false);
-  assert.equal((empty.match(/<li>/g) || []).length, 5);
-  assert.doesNotMatch(empty, /专注/);
-  assert.ok(empty.indexOf('建一个学习空间') < empty.indexOf('讲懂一个概念'));
-  assert.match(empty, /打开考前一页纸/);
-  assert.doesNotMatch(empty, /disabled/);
+  assert.doesNotMatch(empty, /<li>/, '默认收起，展开后才列出五步');
+  assert.match(empty, /aria-expanded="false"/);
+  assert.match(empty, /0\/5/);
+  assert.match(empty, /下一步：建一个学习空间/);
   const existing = render(true);
-  assert.equal((existing.match(/disabled/g) || []).length, 1);
-  assert.match(existing, /lucide-check/);
+  assert.match(existing, /1\/5/);
+  assert.match(existing, /下一步：讲懂一个概念/);
+  assert.doesNotMatch(empty + existing, /专注/);
 });
 
 test('the onboarding chat stays in the sidebar so the learner can return to it', () => {

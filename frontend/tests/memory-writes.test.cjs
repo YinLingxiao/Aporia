@@ -68,3 +68,13 @@ test('a revoked entry stays hidden after the history returns it again', () => {
   rememberRevokedMemoryWrite('c1', 'm1', 'note_1');
   assert.deepEqual(readRevokedMemoryWrites('c1', 'm1'), ['note_1']);
 });
+
+test('a space write keeps what undo needs across a reload', () => {
+  global.localStorage = fakeStorage();
+  const items = [
+    { id: 'smem-1', layer: 'SPACE', content: '[结论] 栈空时不能弹出', action: 'patch', oldText: '[疑问] 栈空？', subjectId: 's1' },
+    { id: 'smem-2', layer: 'SPACE', content: '', action: 'remove', oldText: '[进度] 第一章', subjectId: 's1' },
+  ];
+  storeMemoryWrites('c1', 'm1', items);
+  assert.deepEqual(readMemoryWrites('c1', 'm1'), items);
+});

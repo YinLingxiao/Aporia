@@ -16,7 +16,7 @@ function message(patch: Partial<ChatMessage>): ChatMessage {
   return { id: "stream-preview", conversationId: "preview-streaming", seq: 2, role: "assistant", kind: "text",
     content: "", status: "streaming", error: null, replyTo: null, problemId: null, attempt: null, memoryChanges: [],
     usedMemoryIds: [], suggestedProblemId: null, sources: [], truncated: false, toolCalls: [], pendingApproval: null,
-    preferencePrompt: null, nextActions: [], threadSummary: null, createdAt: "", ...patch };
+    preferencePrompt: null, nextActions: [], threadSummary: null, studySuggestions: [], createdAt: "", ...patch };
 }
 
 const WIDTHS: Array<[ChatWidth, string]> = [["narrow", "紧凑"], ["medium", "标准"], ["wide", "宽屏"], ["full", "全宽"]];

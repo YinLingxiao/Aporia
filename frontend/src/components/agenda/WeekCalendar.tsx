@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronLeft, ChevronRight, Flag } from "lucide-react";
 import { useI18n } from "@/components/LanguageProvider";
 import type { AgendaTask, AgendaThread } from "@/lib/agenda/types";
@@ -12,6 +12,8 @@ export interface WeekCalendarProps {
   tasks: AgendaTask[];
   threads: AgendaThread[];
   today: string;
+  /** 学习空间 id → 颜色；没归到空间的任务用中性色 */
+  subjectColors?: Record<string, string>;
   onWeekChange: (weekStart: string) => void;
   onSelectTask: (taskId: string) => void;
   onSelectThread?: (threadId: string) => void;
@@ -70,8 +72,12 @@ function layout(tasks: AgendaTask[]) {
 type Patch = Parameters<WeekCalendarProps["onReschedule"]>[1];
 type Drag = { task: AgendaTask; mode: "move" | "resize"; x: number; y: number; offset: number; moved: boolean; patch: Patch };
 
-export default function WeekCalendar({ weekStart, tasks, threads, today, onWeekChange, onSelectTask, onSelectThread, onReschedule, onCreateAt, showCompleted = false }: WeekCalendarProps) {
+export default function WeekCalendar({ weekStart, tasks, threads, today, subjectColors, onWeekChange, onSelectTask, onSelectThread, onReschedule, onCreateAt, showCompleted = false }: WeekCalendarProps) {
   const { tx } = useI18n();
+  const tone = (subjectId: string | null | undefined) => {
+    const color = subjectId ? subjectColors?.[subjectId] : undefined;
+    return color ? { "--space": color } as CSSProperties : undefined;
+  };
   const scrollRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -180,7 +186,7 @@ export default function WeekCalendar({ weekStart, tasks, threads, today, onWeekC
   });
   const nowMinutes = now ? now.getHours() * 60 + now.getMinutes() : -1;
 
-  return <section ref={rootRef} className={styles.calendar} aria-label={tx("周历")} onPointerMove={move} onPointerUp={event => finish(event)} onPointerCancel={event => finish(event, true)}>
+  return <section ref={rootRef} className={styles.calendar} data-keep-panel aria-label={tx("周历")} onPointerMove={move} onPointerUp={event => finish(event)} onPointerCancel={event => finish(event, true)}>
     <div className={styles.toolbar}>
       <strong>{weekStart.replaceAll("-", "/")} – {days[6].slice(5).replace("-", "/")}</strong>
       <div className={styles.navigation}>
@@ -198,7 +204,7 @@ export default function WeekCalendar({ weekStart, tasks, threads, today, onWeekC
             <span>{tx(weekdays[i])}</span><strong>{Number(day.slice(8))}</strong>
             <div className={styles.markers}>
               {shown.filter(task => task.deadlineDate === day).map(task => <button type="button" key={task.id} className={styles.deadline} title={tx("截止：{title}", { title: task.title })} onClick={() => onSelectTask(task.id)}><Flag size={11} />{task.title}</button>)}
-              {threads.filter(thread => thread.deadlineDate === day).map(thread => <button type="button" key={thread.threadId} className={styles.thread} disabled={!onSelectThread} title={`${thread.subjectName} · ${thread.title}`} onClick={() => onSelectThread?.(thread.threadId)}>{thread.title}</button>)}
+              {threads.filter(thread => thread.deadlineDate === day).map(thread => <button type="button" key={thread.threadId} className={styles.thread} style={tone(thread.subjectId)} disabled={!onSelectThread} title={`${thread.subjectName} · ${thread.title}`} onClick={() => onSelectThread?.(thread.threadId)}>{thread.title}</button>)}
             </div>
           </div>)}
         </div>
@@ -206,7 +212,7 @@ export default function WeekCalendar({ weekStart, tasks, threads, today, onWeekC
           <span className={styles.gutter}>{tx("全天")}</span>
           <div className={styles.allDayGrid} ref={allDayRef}>
             {days.map(day => <div key={day} className={styles.allDayCell} onClick={event => { if (event.target === event.currentTarget) onCreateAt?.({ scheduledDate: day, scheduledStartAt: null }); }}>
-              {visibleTasks.filter(task => task.scheduledDate === day && !task.scheduledStartAt).map(task => <button type="button" key={task.id} data-task-id={task.id} data-done={task.status === "done"} data-preview={preview?.id === task.id} className={styles.allDayTask}
+              {visibleTasks.filter(task => task.scheduledDate === day && !task.scheduledStartAt).map(task => <button type="button" key={task.id} data-task-id={task.id} data-done={task.status === "done"} data-preview={preview?.id === task.id} className={styles.allDayTask} style={tone(task.subjectId)}
                 onPointerDown={event => begin(event, tasks.find(original => original.id === task.id)!, "move")} onClick={() => select(task.id)} onKeyDown={event => keyboard(event, task)}>
                 <span>{task.title}</span>
               </button>)}
@@ -222,7 +228,7 @@ export default function WeekCalendar({ weekStart, tasks, threads, today, onWeekC
                 {Array.from({ length: 36 }, (_, slot) => <button type="button" key={slot} className={styles.slot} aria-label={tx("{date} {time} 创建任务", { date: day, time: clock(START + slot * 30) })}
                   onClick={() => { if (!suppressClick.current) onCreateAt?.({ scheduledDate: day, scheduledStartAt: `${day}T${clock(START + slot * 30)}` }); suppressClick.current = false; }} />)}
                 {layout(visibleTasks.filter(task => task.scheduledStartAt?.slice(0, 10) === day)).filter(item => item.end > START && item.start < END).map(({ task, start, end, column, columns }) =>
-                  <div key={task.id} className={styles.block} data-task-id={task.id} data-done={task.status === "done"} data-preview={preview?.id === task.id} style={{ top: (Math.max(start, START) - START) * SCALE, height: Math.max(18, (Math.min(end, END) - Math.max(start, START)) * SCALE - 2), left: `calc(${column / columns * 100}% + 3px)`, width: `calc(${100 / columns}% - 6px)` }}>
+                  <div key={task.id} className={styles.block} data-task-id={task.id} data-done={task.status === "done"} data-preview={preview?.id === task.id} style={{ ...tone(task.subjectId), top: (Math.max(start, START) - START) * SCALE, height: Math.max(18, (Math.min(end, END) - Math.max(start, START)) * SCALE - 2), left: `calc(${column / columns * 100}% + 3px)`, width: `calc(${100 / columns}% - 6px)` }}>
                     <button type="button" className={styles.blockMain} onPointerDown={event => begin(event, tasks.find(original => original.id === task.id)!, "move")} onClick={() => select(task.id)} onKeyDown={event => keyboard(event, task)} title={tx("{title} · {time}。Alt + 方向键排期，Alt + Shift + 上下调整时长", { title: task.title, time: `${clock(start)}–${clock(end)}` })}>
                       <span className={styles.blockTitle}>{task.title}</span>
                       <span className={styles.blockTime}>{clock(start)}–{clock(end)}</span>

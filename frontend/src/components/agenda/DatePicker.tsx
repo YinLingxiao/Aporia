@@ -15,16 +15,26 @@ interface DatePickerProps {
   ariaLabel: string;
   today?: string;
   disabled?: boolean;
+  /** 必须有日期的场合设为 false，不显示「无日期」 */
+  allowClear?: boolean;
+  /** 早于这一天的日期不可选 */
+  minDate?: string;
 }
 
-export function DatePicker({ value, onChange, ariaLabel, today, disabled }: DatePickerProps) {
+export function DatePicker({ value, onChange, ariaLabel, today, disabled, allowClear = true, minDate }: DatePickerProps) {
   const { tx } = useI18n();
   const day = today || formatYmd(new Date());
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState(() => (value ?? day).slice(0, 7));
   const anchor = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
+  const byKeyboard = useRef(false);
   const [pos, setPos] = useState({ left: 0, top: 0 });
+
+  // 弹层挂在 body 末尾，用键盘打开时要把焦点带进去，否则 Tab 到不了日期
+  useEffect(() => {
+    if (open && byKeyboard.current) pop.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  }, [open]);
 
   useEffect(() => { if (value) setCursor(value.slice(0, 7)); }, [value]);
 
@@ -47,6 +57,7 @@ export function DatePicker({ value, onChange, ariaLabel, today, disabled }: Date
       if (event.key !== "Escape") return;
       event.stopPropagation();
       setOpen(false);
+      if (byKeyboard.current) anchor.current?.focus();
     };
     document.addEventListener("mousedown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -59,6 +70,7 @@ export function DatePicker({ value, onChange, ariaLabel, today, disabled }: Date
   const pick = (next: string | null) => {
     onChange(next);
     setOpen(false);
+    if (byKeyboard.current) anchor.current?.focus();
   };
   const shortcuts = [
     { label: tx("今天"), date: day },
@@ -77,7 +89,10 @@ export function DatePicker({ value, onChange, ariaLabel, today, disabled }: Date
         aria-haspopup="dialog"
         aria-expanded={open}
         disabled={disabled}
-        onClick={() => setOpen((current) => !current)}
+        onClick={(event) => {
+          byKeyboard.current = event.detail === 0;
+          setOpen((current) => !current);
+        }}
       >
         {value ? dateWord(value, day, tx) : tx("选择日期")}
       </button>
@@ -89,9 +104,9 @@ export function DatePicker({ value, onChange, ariaLabel, today, disabled }: Date
                 {item.label}
               </button>
             ))}
-            <button type="button" className={cx(styles.shortcut, !value && styles.on)} onClick={() => pick(null)}>{tx("无日期")}</button>
+            {allowClear && <button type="button" className={cx(styles.shortcut, !value && styles.on)} onClick={() => pick(null)}>{tx("无日期")}</button>}
           </div>
-          <Month cursor={cursor} value={value} today={day} onCursor={setCursor} onPick={pick} />
+          <Month cursor={cursor} value={value} today={day} minDate={minDate} onCursor={setCursor} onPick={pick} />
         </div>,
         document.body,
       )}
@@ -99,10 +114,11 @@ export function DatePicker({ value, onChange, ariaLabel, today, disabled }: Date
   );
 }
 
-function Month({ cursor, value, today, onCursor, onPick }: {
+function Month({ cursor, value, today, minDate, onCursor, onPick }: {
   cursor: string;
   value: string | null;
   today: string;
+  minDate?: string;
   onCursor: (next: string) => void;
   onPick: (day: string) => void;
 }) {
@@ -139,6 +155,7 @@ function Month({ cursor, value, today, onCursor, onPick }: {
             className={cx(styles.day, day === today && styles.today, day === value && styles.picked)}
             aria-label={`${monthDay(day, tx)} ${weekdayOf(day, tx)}`}
             aria-pressed={day === value}
+            disabled={Boolean(minDate && day < minDate)}
             onClick={() => onPick(day)}
           >
             {Number(day.slice(8))}

@@ -21,7 +21,13 @@
   border-radius: var(--radius-xl);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover);
-  animation: settings-spring 280ms var(--ease-spring);
+  animation: settings-spring var(--t-ui) var(--ease-spring);
+}
+
+/* 打开时焦点落在弹窗容器上（方便键盘操作），容器本身不画焦点框 */
+.dialog:focus,
+.dialog:focus-visible {
+  outline: none;
 }
 
 @keyframes settings-spring {
@@ -141,7 +147,7 @@
 .rowHint {
   margin-top: 2px;
   color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: var(--leading-ui);
 }
 
@@ -326,7 +332,7 @@
 
 .syncNote {
   color: var(--green);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .syncNoteError {
@@ -362,50 +368,6 @@
 .stat span {
   color: var(--text-tertiary);
   font-size: var(--text-xs);
-}
-
-.weakList,
-.doneList {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  list-style: none;
-}
-
-.weakList li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border-left: 2px solid var(--red);
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-}
-
-.weakList strong {
-  color: var(--text);
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.weakList p {
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.doneList li {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-
-.doneList svg {
-  flex: none;
-  margin-top: 1px;
-  color: var(--green);
 }
 
 .bigNumber {
@@ -582,14 +544,14 @@
   height: 32px;
   padding: 0 14px;
   border-radius: var(--radius);
-  background: var(--ink-solid);
-  color: var(--on-ink);
+  background: var(--accent-solid);
+  color: var(--on-accent);
   font-size: var(--text-sm);
   font-weight: 500;
 }
 
 .primaryBtn:hover:not(:disabled) {
-  background: var(--ink-solid-hover);
+  background: var(--accent-solid-hover);
 }
 
 .primaryBtn:disabled {
@@ -665,7 +627,7 @@
 .historyText {
   margin-top: 2px;
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
 
@@ -717,7 +679,7 @@
   padding-left: 16px;
   list-style: disc;
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 /* 通用 · 模型 */
@@ -748,7 +710,7 @@
 }
 
 .modelSelect {
-  flex: 0 1 260px;
+  flex: 0 0 min(260px, 45%);
   min-width: 150px;
   height: 34px;
   padding: 0 10px;

@@ -24,6 +24,7 @@ export function FolderBreadcrumb({ path, onNavigate, onDropItem }: FolderBreadcr
       if (!event.dataTransfer.types.includes(MATERIAL_DRAG_TYPE)) return;
       event.preventDefault();
       event.stopPropagation();
+      event.dataTransfer.dropEffect = "move";
       setOver(id);
     },
     onDragLeave: () => setOver((current) => (current === id ? undefined : current)),

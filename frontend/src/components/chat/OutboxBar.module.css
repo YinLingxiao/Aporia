@@ -1,4 +1,4 @@
-.bar { margin: 0 0 8px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 12px; color: var(--text-secondary); background: var(--bg-subtle); font-size: 12px; }
+.bar { margin: 0 0 8px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text-secondary); background: var(--bg-subtle); font-size: var(--text-sm); }
 .bar header, .bar li { display: flex; align-items: center; gap: 10px; }
 .bar header { justify-content: space-between; }
 .bar ol { margin: 6px 0 0; padding: 0; list-style: none; }

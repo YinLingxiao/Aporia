@@ -8,7 +8,7 @@ function message(id: string, patch: Partial<ChatMessage>): ChatMessage {
   return { id, conversationId: "preview-thread-merge", seq: 1, role: "assistant", kind: "text",
     content: "", status: "complete", error: null, replyTo: null, problemId: null, attempt: null,
     memoryChanges: [], usedMemoryIds: [], suggestedProblemId: null, sources: [], truncated: false,
-    toolCalls: [], pendingApproval: null, preferencePrompt: null, nextActions: [], threadSummary: null,
+    toolCalls: [], pendingApproval: null, preferencePrompt: null, nextActions: [], threadSummary: null, studySuggestions: [],
     createdAt: "", ...patch };
 }
 

@@ -20,7 +20,7 @@
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover);
   pointer-events: auto;
-  animation: enter 240ms var(--ease);
+  animation: enter var(--t-ui) var(--ease);
 }
 
 .success {

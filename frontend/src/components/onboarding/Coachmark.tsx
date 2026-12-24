@@ -6,6 +6,7 @@ import {
   type CoachId,
 } from "./coach";
 import { useI18n } from "@/components/LanguageProvider";
+import { popupOpen } from "@/hooks/useDismissablePanel";
 import { useQuickShortcut } from "@/hooks/useQuickShortcut";
 import styles from "./Coachmark.module.css";
 
@@ -48,6 +49,7 @@ function blockingInput() {
 type Box = { top: number; left?: number; right?: number };
 
 const BUBBLE_H = 44;
+const BUBBLE_MAX_W = 360;
 
 /** 气泡不能压住标题、问候语这类正文，按锚点类型选位置 */
 function place(id: CoachId, node: HTMLElement): Box | null {
@@ -55,21 +57,31 @@ function place(id: CoachId, node: HTMLElement): Box | null {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   if (id === "thread") {
-    // 锚点在右侧面板顶栏时，正下方是面板的说明文字：改放到面板可见区域的右下角
+    // 锚点在右侧面板顶栏时，面板里上有标题、下有输入框或图例：放到面板左边的主线里，挨着面板
     const panel = node.closest("aside");
     if (panel) {
       const host = panel.getBoundingClientRect();
+      if (host.left > BUBBLE_MAX_W + 16) return { top: rect.bottom + 12, right: vw - host.left + 12 };
       return { top: Math.min(host.bottom, vh) - BUBBLE_H - 16, right: Math.max(8, vw - Math.min(host.right, vw) + 16) };
     }
   }
   const visibleBottom = Math.min(rect.bottom, vh);
   if (visibleBottom - Math.max(rect.top, 0) > vh * 0.5) {
-    // 整页锚点（日程页、整个应用）：像通知一样放在可见区域右下角
+    // 整页锚点（日程页、整个应用）：像通知一样放在可见区域右下角；
+    // 底部有输入框时改放到输入框上沿，免得盖住发送按钮和旁边面板的图例；
+    // 首页的输入框在上半屏，下面全是可点的内容，改放空着的右上角
+    const composer = document.getElementById("chat-input")?.closest("[data-keep-panel]")?.getBoundingClientRect();
+    if (composer && composer.width > 0) {
+      if (composer.bottom <= vh * 0.8) return { top: Math.max(rect.top, 0) + 52, right: 16 };
+      return { top: Math.max(8, composer.top - BUBBLE_H - 12), right: Math.max(8, vw - composer.right) };
+    }
     return { top: visibleBottom - BUBBLE_H - 16, right: Math.max(8, vw - Math.min(rect.right, vw) + 16) };
   }
-  const left = Math.min(Math.max(8, rect.left), vw - 368);
-  if (rect.bottom + 8 + BUBBLE_H <= vh) return { top: rect.bottom + 8, left };
-  return { top: Math.max(8, rect.top - 8 - BUBBLE_H), left };
+  const top = rect.bottom + 8 + BUBBLE_H <= vh ? rect.bottom + 8 : Math.max(8, rect.top - 8 - BUBBLE_H);
+  // 锚点靠近所在顶栏的右端时改为右对齐，免得伸到隔壁面板上盖住它的标题
+  const barRight = Math.min(node.closest("header")?.getBoundingClientRect().right ?? vw, vw);
+  if (rect.left + BUBBLE_MAX_W > barRight - 8) return { top, right: Math.max(8, vw - barRight + 8) };
+  return { top, left: Math.max(8, rect.left) };
 }
 
 export function CoachmarkHost({ userId, enabled }: { userId: string; enabled: boolean }) {
@@ -101,6 +113,12 @@ export function CoachmarkHost({ userId, enabled }: { userId: string; enabled: bo
     }
     let frame = 0;
     const pick = () => {
+      // 菜单或弹窗开着时让位，关掉后会再出现
+      if (popupOpen()) {
+        setCurrent(null);
+        setBox(null);
+        return;
+      }
       const shown = sessionIds(userId);
       const legacyShown = shown.filter((id) => LEGACY.has(id as CoachId));
       const order = COACH_IDS.filter((id) => id !== "spotlight" || Boolean(window.knowgap));

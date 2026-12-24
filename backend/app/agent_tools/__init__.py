@@ -13,6 +13,8 @@ from app.agent_tools import files
 from app.agent_tools import material_search
 from app.agent_tools import run_code
 from app.agent_tools import skill_manage
+from app.agent_tools import study as study_tools
+from app.agent_tools import task_list
 from app.chat import history as conversation_history
 from app.chat.schemas import ChatMode
 from app.chat.skills import system_skills, user_skills
@@ -119,7 +121,7 @@ DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "update_plan",
-            "description": "创建或整份更新本对话学习计划（1~8 步）。保留已有步骤 id；讲完且没说没懂就标 done，不预填、不回退。awaiting_learner 仅在要信息、决定或要练习时用。返回归一化计划及被拒绝的改动。",
+            "description": "创建或整份更新本对话学习计划（1~8 步）。保留已有步骤 id；刚讲完的先留在 in_progress，用户表示懂了、继续或直接往下问，再标 done；不预填、不回退。awaiting_learner 仅在要信息、决定或要练习时用。返回归一化计划及被拒绝的改动。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -212,7 +214,7 @@ DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "memory",
-            "description": "维护两块长期笔记，内容已在系统提示快照里。target=user 记录用户身份、长期目标及明确确认的长期学习/沟通偏好（统一前缀：讲解偏好：或互动偏好：），用户明确自述已学过的技能用先验技能：前缀记录，不能当作经诊断的掌握结论；target=memory 只记环境事实。知识点误区和掌握不要写入。临时要求不写入；空间专属要求不要写入全局 USER。action=add 追加，patch 精确替换唯一 old_text，remove 删除；修改同维度偏好优先 patch 而非追加。返回待确认、拒绝或失败不等于已保存。超过容量时会先尝试合并相近条目，已保存或批准的修改下一轮生效。",
+            "description": "维护两块长期笔记，内容已在系统提示快照里。target=user 记录用户身份、长期目标及明确确认的长期学习/沟通偏好（统一前缀：讲解偏好：或互动偏好：），规定先做什么、后做什么的长期要求（如讲错题先让我重做）有 skill_manage 时用它，不写进笔记；用户明确自述已学过的技能用先验技能：前缀记录，不能当作经诊断的掌握结论；target=memory 只记环境事实。知识点误区和掌握不要写入。临时要求不写入；空间专属要求不要写入全局 USER。action=add 追加，patch 精确替换唯一 old_text，remove 删除；修改同维度偏好优先 patch 而非追加。返回待确认、拒绝或失败不等于已保存。超过容量时会先尝试合并相近条目，已保存或批准的修改下一轮生效。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -262,6 +264,8 @@ NEEDS_APPROVAL = {"write", "edit", "bash"}
 
 DEFINITIONS += agenda_tools.DEFINITIONS
 DEFINITIONS += document_tools.DEFINITIONS
+DEFINITIONS += study_tools.DEFINITIONS
+DEFINITIONS.append(task_list.DEFINITION)
 
 
 def _without_trailing_commas(raw: str) -> str:
@@ -393,6 +397,14 @@ async def run(name: str, arguments: dict, ctx) -> str:
             ctx.plan_version = plan["version"]
             result["plan"] = {**plan, "steps": [step for step in plan["steps"] if not is_research_step(step)]}
             text = json.dumps(result, ensure_ascii=False)
+        elif name == task_list.TOOL_NAME:
+            if not getattr(ctx, "on_tasks", None):
+                raise ToolError("当前回合不能列任务清单。")
+            try:
+                ctx.on_tasks(task_list.update(arguments, ctx.task_list))
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            text = "清单已更新，用户已经看到。接着做当前这一步。"
         elif name == "plan_steps":
             steps = arguments.get("steps")
             if not isinstance(steps, list) or not steps:
@@ -461,6 +473,9 @@ async def run(name: str, arguments: dict, ctx) -> str:
             text = await asyncio.to_thread(document_tools.run, name, arguments, ctx)
         elif name in agenda_tools.NAMES:
             text = await asyncio.to_thread(agenda_tools.run, name, arguments, ctx)
+        elif name in study_tools.NAMES:
+            # learning_overview handles its own JSON-preserving truncation.
+            return await asyncio.to_thread(study_tools.run, name, arguments, ctx)
         elif name == "session_search":
             limit = arguments.get("limit", 5)
             limit = limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else 5

@@ -29,7 +29,7 @@ const sources: Record<MemoryVersionSummary["source"], string> = {
   edit: "编辑记忆",
   delete: "删除条目",
   revoke: "撤销写入",
-  import: "导入 Markdown",
+  import: "从文件导入",
   restore: "恢复版本",
   before_compaction: "整理前原文",
   compaction: "合并整理",
@@ -39,6 +39,9 @@ interface Props {
   updatedAt: AgentNotesView["updatedAt"];
   onChange: (notes: AgentNotesView) => void;
 }
+
+/** 界面上用的名字；导出的文件名不变，导入时靠文件名认 */
+const FILE_LABELS: Record<CuratedMemoryTarget, string> = { user: "关于你", memory: "经验与环境" };
 
 export function MemoryFileTools({ updatedAt, onChange }: Props) {
   const { lang, tx } = useI18n();
@@ -86,7 +89,7 @@ export function MemoryFileTools({ updatedAt, onChange }: Props) {
     setImporting(null);
     setHistoryTarget(null);
     if (fileTargets.some((target) => !target) || new Set(fileTargets).size !== selectedFiles.length) {
-      setMessage({ text: "请选择 USER.md、MEMORY.md，或同时选择这两个文件。", error: true });
+      setMessage({ text: "请选择之前从这里导出的记忆文件，一次最多两个，文件名不要改。", error: true });
       return;
     }
     await run(async () => {
@@ -94,7 +97,7 @@ export function MemoryFileTools({ updatedAt, onChange }: Props) {
         [fileTargets[index], await file.text()],
       ))) as MemoryMarkdownFiles;
       setImporting({ files, preview: await chatApi.previewAgentMemoryImport(files) });
-    }, "无法预览记忆文件，请检查 Markdown 格式。");
+    }, "无法预览记忆文件，请检查文件内容。");
   };
 
   const confirmImport = () => {
@@ -146,11 +149,11 @@ export function MemoryFileTools({ updatedAt, onChange }: Props) {
         {targets.map((target) => (
           <button key={target} type="button" className={styles.back} disabled={busy}
             onClick={() => void run(() => chatApi.exportAgentMemory(target), "导出记忆失败。")}>
-            {tx("导出 {file}", { file: MEMORY_MARKDOWN_NAMES[target] })}
+            {tx("导出{file}", { file: tx(FILE_LABELS[target]) })}
           </button>
         ))}
         <button type="button" className={styles.back} disabled={busy} onClick={() => input.current?.click()}>
-          {tx("导入 Markdown")}
+          {tx("从文件导入")}
         </button>
         <input ref={input} type="file" accept=".md,text/markdown" multiple hidden onChange={(event) => void selectFiles(event)} />
         <button type="button" className={styles.back} disabled={busy} aria-expanded={historyTarget !== null}
@@ -168,7 +171,7 @@ export function MemoryFileTools({ updatedAt, onChange }: Props) {
             {importing.preview.items.map((item) => (
               <li key={item.target + item.index}>
                 <span className={styles.hint}>
-                  {tx("{file} 第 {index} 条", { file: MEMORY_MARKDOWN_NAMES[item.target], index: item.index })}
+                  {tx("{file} 第 {index} 条", { file: tx(FILE_LABELS[item.target]), index: item.index })}
                   {" · "}{tx(statuses[item.status])}{item.reason && <>{" · "}{tx(reasons[item.reason])}</>}
                 </span>
                 {item.text && <div>{item.text}</div>}
@@ -187,7 +190,7 @@ export function MemoryFileTools({ updatedAt, onChange }: Props) {
           <div className={styles.fileActions} role="group" aria-label={tx("历史版本")}>
             {targets.map((target) => (
               <button key={target} type="button" className={styles.back} aria-pressed={target === historyTarget}
-                disabled={busy} onClick={() => showHistory(target)}>{MEMORY_MARKDOWN_NAMES[target]}</button>
+                disabled={busy} onClick={() => showHistory(target)}>{tx(FILE_LABELS[target])}</button>
             ))}
           </div>
           {versions === null && <p className={styles.empty}>{tx("正在读取记忆…")}</p>}

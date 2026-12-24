@@ -46,7 +46,7 @@ export function SubjectPicker({ subjects, value, onChange, onCreate }: SubjectPi
     <div className={styles.anchor} ref={ref}>
       <button className={styles.trigger} onClick={() => setOpen((state) => !state)} aria-haspopup="listbox" aria-expanded={open}>
         {current && <span style={{ color: current.color, display: "inline-flex" }}><SpaceIcon name={current.icon} size={13} /></span>}
-        {current ? current.name : t("sidebar.spaces")}
+        {current ? current.name : t("subjectPicker.placeholder")}
         <ChevronDown size={13} aria-hidden />
       </button>
       {open && (

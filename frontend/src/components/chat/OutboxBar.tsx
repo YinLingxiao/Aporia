@@ -3,8 +3,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { chatApi, type Outbox } from "@/lib/chat/api";
 import { toApiError } from "@/lib/api/errors";
+import { formatFileMarker, parseFileMarkers } from "@/lib/chat/attachments";
 import { useI18n } from "@/components/LanguageProvider";
 import styles from "./OutboxBar.module.css";
+
+/** File markers are for the server; people see the file names. */
+function readable(content: string): string {
+  const { files, body } = parseFileMarkers(content);
+  return [...files.map((file) => `「${file.name}」`), body].filter(Boolean).join(" ");
+}
 
 /** The server owns ordering and dispatch. This view only edits saved pending inputs. */
 export function OutboxBar({ conversationId }: { conversationId?: string | null }) {
@@ -80,14 +87,15 @@ export function OutboxBar({ conversationId }: { conversationId?: string | null }
     <ol>{queue.items.map((item) => <li key={item.id}>
       {editing === item.id ? <form onSubmit={(event) => {
         event.preventDefault();
-        if (text.trim()) void mutate((cid) => chatApi.editQueued(cid, item.id, text.trim()));
+        const next = [...parseFileMarkers(item.content).files.map(formatFileMarker), text.trim()].join("\n").trim();
+        if (next) void mutate((cid) => chatApi.editQueued(cid, item.id, next));
       }}>
         <textarea aria-label={tx("修改待发送内容")} value={text} onChange={(event) => setText(event.target.value)} autoFocus />
-        <button disabled={busy || !text.trim()}>{tx("保存")}</button>
+        <button disabled={busy || (!text.trim() && !parseFileMarkers(item.content).files.length)}>{tx("保存")}</button>
         <button type="button" disabled={busy} onClick={() => setEditing(null)}>{tx("取消")}</button>
       </form> : <>
-        <span className={styles.preview}>{item.content}</span>
-        <button disabled={busy} onClick={() => { setEditing(item.id); setText(item.content); }}>{tx("修改")}</button>
+        <span className={styles.preview}>{readable(item.content)}</span>
+        <button disabled={busy} onClick={() => { setEditing(item.id); setText(parseFileMarkers(item.content).body); }}>{tx("修改")}</button>
         <button disabled={busy} onClick={() => void mutate((cid) => chatApi.removeQueued(cid, item.id))}>{tx("撤回")}</button>
       </>}
     </li>)}</ol>

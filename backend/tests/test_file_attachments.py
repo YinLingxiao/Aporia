@@ -13,7 +13,7 @@ from pypdf import PdfWriter
 
 from app.agents.llm import ProviderError
 from app.chat.agent import chat_messages, learning_context
-from app.chat.attachments import prepare_attachment_history
+from app.chat.attachments import earlier_attachments, prepare_attachment_history
 from app.chat.skills import attachment_guidance, builtin_skills
 from app.main import create_app
 from app.memory.store import Store
@@ -255,7 +255,7 @@ def test_attachment_errors_do_not_index(tmp_path, name, data, status):
         assert client.get('/api/materials').json() == []
 
 
-def test_marker_context_first_excerpt_then_outline_and_scoped_retrieval(tmp_path):
+def test_marker_context_excerpt_and_scoped_retrieval(tmp_path):
     model = FakeChat()
     with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
         cid = client.post('/api/conversations', json={}).json()['id']
@@ -276,11 +276,14 @@ def test_marker_context_first_excerpt_then_outline_and_scoped_retrieval(tmp_path
         assert '（附件：课件.pptx，2 张幻灯片）' in first['latest_user_message']
         send(client, cid, marker + '\n把这份材料整理成复习笔记', 'file-round-02')
         second = learning_context(model.calls[1])
-        assert 'excerpt' not in second['attached_files'][0]
+        # 再次引用时上一轮给过的正文已不在上下文里，摘录要重新带上
+        assert second['attached_files'][0]['excerpt'] == item['excerpt'] and 'earlier_files' not in second
         assert second['attached_files'][0]['outline'] == info['outline']
         assert '- file_to_notes：' in model.calls[1][0]['content'] and 'active_skill' not in second
         send(client, cid, '再说说 FCFS', 'file-round-03')
-        assert 'attached_files' not in learning_context(model.calls[2])
+        third = learning_context(model.calls[2])
+        assert 'attached_files' not in third
+        assert third['earlier_files'] == [{'id': info['id'], 'name': '课件.pptx', 'units': 2, 'unit_label': '张幻灯片'}]
         assert 'unrelated.md' in {s['title'] for s in learning_context(model.calls[2])['course_sources']}
         # 资料库命中的片段也带 document_id，模型能用 read_document 按页读原文，而不是只凭目录页作答
         assert all(s.get('document_id') for s in learning_context(model.calls[2])['course_sources'])
@@ -302,6 +305,54 @@ def test_foreign_marker_ignored_and_unknown_id_never_reaches_model(tmp_path):
         assert 'attached_files' not in context
         assert context['latest_user_message'] == '你好'
         assert 'SECRET ONLY' not in json.dumps(model.calls) and 'private.md' not in json.dumps(model.calls)
+
+
+def test_earlier_attachments_are_owned_recent_first_and_limited(library):
+    docs = [library.add(DEMO_STUDENT, f'{n}.txt', f'材料{n}'.encode()) for n in range(7)]
+    foreign = library.add('someone-else', '别人的.txt', '秘密'.encode())
+    row = lambda text, status='complete', role='user': {'role': role, 'content': text, 'status': status}
+    marker = lambda doc: f'[[file:{doc.id}|x]]'
+    history = [row('\n'.join(marker(doc) for doc in docs[:4]) + '\n看看'), row('好的', role='assistant'),
+               row(f'{marker(docs[4])}\n{marker(foreign)}\n[[file:gone|已删]]\n再看'), row(f'{marker(docs[5])}\n没发出去', 'failed'),
+               row(f'只是提到 {marker(docs[6])}'), row(f'{marker(docs[0])}\n这份第三节讲什么')]
+    found = earlier_attachments(history, library, DEMO_STUDENT)
+    assert [item['name'] for item in found] == ['4.txt', '1.txt', '2.txt', '3.txt']
+    assert earlier_attachments(history[:1], library, DEMO_STUDENT) == []
+    many = [row(marker(doc)) for doc in docs] + [row('继续')]
+    assert [item['name'] for item in earlier_attachments(many, library, DEMO_STUDENT)] == ['6.txt', '5.txt', '4.txt', '3.txt', '2.txt']
+
+
+def test_material_from_another_space_stays_readable_in_follow_ups(tmp_path):
+    model = FakeChat()
+    with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
+        spaces = [client.post('/api/subjects', json={'name': name}).json() for name in ('操作系统', '数据结构')]
+        doc = client.post(f"/api/conversations/{spaces[0]['main_conversation_id']}/attachments",
+                          files={'file': ('调度.txt', 'FCFS 按到达顺序调度，周转时间受长作业影响。'.encode())}).json()
+        cid = spaces[1]['main_conversation_id']
+        send(client, cid, f"[[file:{doc['id']}|调度.txt]]\n讲讲 FCFS", 'cross-space-01')
+        first = learning_context(model.calls[0])
+        assert '周转时间' in first['attached_files'][0]['excerpt']
+        calls = len(model.calls)
+        send(client, cid, '那长作业会怎样', 'cross-space-02')
+        context = learning_context(model.calls[calls])
+        assert context['earlier_files'][0]['id'] == doc['id'] and 'read_document' in context['earlier_files_hint']
+        # 自动检索仍然不会把其他空间的资料混进来
+        assert all(item['document_id'] != doc['id'] for item in context['course_sources'])
+
+
+def test_thread_knows_files_shared_on_the_main_line(tmp_path):
+    model = FakeChat()
+    with TestClient(create_app(isolated_settings(tmp_path), chat_model=model)) as client:
+        spaces = [client.post('/api/subjects', json={'name': name}).json() for name in ('操作系统', '数据结构')]
+        doc = client.post(f"/api/conversations/{spaces[0]['main_conversation_id']}/attachments",
+                          files={'file': ('调度.txt', 'FCFS 按到达顺序调度。'.encode())}).json()
+        send(client, spaces[1]['main_conversation_id'], f"[[file:{doc['id']}|调度.txt]]\n讲讲", 'thread-files-01')
+        thread = client.post(f"/api/subjects/{spaces[1]['id']}/threads",
+                             json={'title': '练习', 'client_request_id': 'thread-files-02'}).json()
+        calls = len(model.calls)
+        send(client, thread['id'], '按刚才那份出一道题', 'thread-files-03')
+        context = learning_context(model.calls[calls])
+        assert context['earlier_files'] == [{'id': doc['id'], 'name': '调度.txt', 'units': 1, 'unit_label': '页'}]
 
 
 def test_five_leading_markers_limit_and_inline_markers_do_not_attach(library):
@@ -333,7 +384,7 @@ def test_excerpt_retry_and_compressed_history_are_deterministic(tmp_path):
         store.save_context_summary(cid, marker + ' 之前精读过', 2)
         send(client, cid, marker + '\n继续', 'file-retry-02')
         context = learning_context(model.calls[2])
-        assert 'excerpt' not in context['attached_files'][0]
+        assert context['attached_files'][0]['excerpt'] == first['excerpt']
         assert '[[file:' not in json.dumps(model.calls[2])
 
 

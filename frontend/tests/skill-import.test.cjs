@@ -69,7 +69,7 @@ test('skill API previews raw file bytes and sends only the reviewed token on con
     const zip = await packSkillFolder([folderFile('stack-check/SKILL.md', manifest)]);
     assert.deepEqual(await chatApi.previewSkillImport('markdown', markdown), preview);
     assert.deepEqual(await chatApi.previewSkillImport('zip', zip), preview);
-    assert.deepEqual(await chatApi.confirmSkillImport(preview.token), skill);
+    assert.deepEqual(await chatApi.confirmSkillImport(preview.token), { ...skill, subjectId: null, useCount: 0, lastUsedAt: null, extends: null });
     assert.match(calls[0].url, /\/api\/skills\/import\/preview\?kind=markdown$/);
     assert.match(calls[1].url, /\/api\/skills\/import\/preview\?kind=zip$/);
     assert.match(calls[2].url, /\/api\/skills\/import\/confirm$/);

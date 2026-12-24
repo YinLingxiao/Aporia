@@ -8,10 +8,10 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-solid);
   color: var(--on-accent);
   cursor: pointer;
-  animation: update-button-in 220ms var(--ease-out);
+  animation: update-button-in var(--t-ui) var(--ease-out);
   transition:
     filter var(--t-hover) var(--ease-out),
     transform var(--t-press) var(--ease-out);

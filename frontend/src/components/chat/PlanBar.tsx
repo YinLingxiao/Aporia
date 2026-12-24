@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import {
   CalendarClock, Check, ChevronDown, Ellipsis, GitBranch, ListChecks, MessageCircleQuestion, Minus,
-  NotebookPen, Pencil, Plus, SkipForward, Undo2, X,
+  NotebookPen, Pencil, Plus, SkipForward, X,
 } from "lucide-react";
 import { toApiError } from "@/lib/api/errors";
 import { chatApi } from "@/lib/chat/api";
@@ -21,6 +21,8 @@ import styles from "./PlanBar.module.css";
 
 const SAVE_TO_PAGE_EVENT = "knowgap:save-to-page";
 const TITLE_MAX = 60;
+const OPEN_KEY = "knowgap.plan-open";
+const SHARED_OPEN_KEY = "knowgap.plan-open.thread";
 
 const STATUS_LABEL: Record<PlanStepStatus, string> = {
   pending: "待开始", in_progress: "进行中", awaiting_learner: "等你回答", done: "已完成", skipped: "已跳过",
@@ -39,16 +41,31 @@ export function PlanBar({ conversationId, busy, canSaveToPage }: PlanBarProps) {
   return <PlanBarInner key={conversationId} conversationId={conversationId} busy={busy} canSaveToPage={canSaveToPage} />;
 }
 
+/** 清单默认展开，学一步勾一步都看得见；支线旁边就是主线的清单，窗口太小时也放不下，这两种先收成一行。用户自己开合过就按用户的来。 */
+function readOpen(shared: boolean): boolean {
+  try {
+    const saved = localStorage.getItem(shared ? SHARED_OPEN_KEY : OPEN_KEY);
+    if (saved) return saved === "1";
+  } catch { /* 读不到就用默认 */ }
+  return !shared && window.innerWidth >= 640 && window.innerHeight >= 640;
+}
+
 function readDismissed(key: string): boolean {
   try { return localStorage.getItem(key) === "1"; } catch { return false; }
 }
 
-function StatusIcon({ status, fresh }: { status: PlanStepStatus; fresh: boolean }) {
+/** 圆圈就是勾选框：点一下勾上，再点一下取消 */
+function StatusIcon({ status, title, fresh, busy, onToggle }: {
+  status: PlanStepStatus; title: string; fresh: boolean; busy: boolean; onToggle: () => void;
+}) {
   const { tx, lang } = useI18n();
+  const finished = status === "done" || status === "skipped";
   return (
-    <span className={styles.iconSlot}>
+    <button type="button" className={styles.iconSlot} onClick={onToggle}
+      aria-label={`${tx(STATUS_LABEL[status])}${lang === "en" ? ": " : "："}${title}`}
+      title={finished ? tx("恢复") : tx("完成")}>
       {status === "pending" && <span className={cx(styles.ico, styles.icoPending)} aria-hidden />}
-      {status === "in_progress" && <span className={cx(styles.ico, styles.icoActive)} aria-hidden />}
+      {status === "in_progress" && <span className={cx(styles.ico, styles.icoActive, busy && styles.icoBusy)} aria-hidden />}
       {status === "awaiting_learner" && (
         <MessageCircleQuestion size={15} className={cx(styles.icoAwait, fresh && styles.pop)} aria-hidden />
       )}
@@ -58,14 +75,14 @@ function StatusIcon({ status, fresh }: { status: PlanStepStatus; fresh: boolean 
         </span>
       )}
       {status === "skipped" && <Minus size={13} className={styles.icoSkipped} aria-hidden />}
-      <span className="sr-only">{tx(STATUS_LABEL[status])}{lang === "en" ? ": " : "："}</span>
-    </span>
+    </button>
   );
 }
 
 interface StepRowProps {
   step: PlanStep;
   fresh: boolean;
+  busy: boolean;
   editing: boolean;
   onStartEdit: () => void;
   onCancelEdit: () => void;
@@ -73,7 +90,7 @@ interface StepRowProps {
   onStatus: (status: "done" | "skipped" | "pending") => void;
 }
 
-function StepRow({ step, fresh, editing, onStartEdit, onCancelEdit, onRename, onStatus }: StepRowProps) {
+function StepRow({ step, fresh, busy, editing, onStartEdit, onCancelEdit, onRename, onStatus }: StepRowProps) {
   const { tx } = useI18n();
   const [draft, setDraft] = useState(step.title);
   const settled = useRef(false);
@@ -109,7 +126,7 @@ function StepRow({ step, fresh, editing, onStartEdit, onCancelEdit, onRename, on
       className={cx(styles.row, fresh && styles.rowFresh, step.status === "awaiting_learner" && styles.rowAwait)}
       data-status={step.status}
     >
-      <StatusIcon status={step.status} fresh={fresh} />
+      <StatusIcon status={step.status} title={step.title} fresh={fresh} busy={busy} onToggle={() => onStatus(finished ? "pending" : "done")} />
       <div className={styles.body}>
         {editing ? (
           <input
@@ -125,7 +142,7 @@ function StepRow({ step, fresh, editing, onStartEdit, onCancelEdit, onRename, on
           />
         ) : (
           <span
-            className={cx(styles.title, step.status === "done" && styles.titleDone, step.status === "skipped" && styles.titleSkipped)}
+            className={cx(styles.title, step.status === "in_progress" && styles.titleActive, step.status === "done" && styles.titleDone, step.status === "skipped" && styles.titleSkipped)}
             onDoubleClick={onStartEdit}
             title={tx("双击重命名")}
           >
@@ -140,19 +157,10 @@ function StepRow({ step, fresh, editing, onStartEdit, onCancelEdit, onRename, on
         {step.status === "awaiting_learner" && step.note && <span className={styles.note}>{step.note}</span>}
         {!editing && (
           <div className={styles.actions} role="group" aria-label={tx("操作：{title}", { title: step.title })}>
-            {finished ? (
-              <button type="button" className={styles.act} onClick={() => onStatus("pending")}>
-                <Undo2 size={12} aria-hidden />{tx("恢复")}
+            {!finished && (
+              <button type="button" className={styles.act} onClick={() => onStatus("skipped")}>
+                <SkipForward size={12} aria-hidden />{tx("跳过")}
               </button>
-            ) : (
-              <>
-                <button type="button" className={cx(styles.act, styles.actPrimary)} onClick={() => onStatus("done")}>
-                  <Check size={12} aria-hidden />{tx("完成")}
-                </button>
-                <button type="button" className={styles.act} onClick={() => onStatus("skipped")}>
-                  <SkipForward size={12} aria-hidden />{tx("跳过")}
-                </button>
-              </>
             )}
             <button type="button" className={cx(styles.act, styles.actIcon)} onClick={onStartEdit} aria-label={tx("重命名")} title={tx("重命名（也可双击标题）")}>
               <Pencil size={12} aria-hidden />
@@ -169,7 +177,7 @@ function PlanBarInner({ conversationId, busy = false, canSaveToPage }: PlanBarPr
   const listId = useId();
   const [plan, setPlan] = useState<LearningPlan | null>(null);
   const planRef = useRef<LearningPlan | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [openChoice, setOpenChoice] = useState<boolean | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [fresh, setFresh] = useState<Record<string, true>>({});
   const [notice, setNotice] = useState("");
@@ -247,7 +255,13 @@ function PlanBarInner({ conversationId, busy = false, canSaveToPage }: PlanBarPr
   }, [menuOpen]);
 
   const dismissStorageKey = plan ? dismissKey(conversationId, plan.version) : "";
-  const showSummary = Boolean(plan && plan.steps.length > 0 && plan.completedAt && !readDismissed(dismissStorageKey));
+  const shared = Boolean(plan && plan.ownerId !== conversationId);
+  const expanded = openChoice ?? (plan ? readOpen(shared) : false);
+  const toggleOpen = () => {
+    setOpenChoice(!expanded);
+    try { localStorage.setItem(shared ? SHARED_OPEN_KEY : OPEN_KEY, expanded ? "0" : "1"); } catch { /* 只是不再记住 */ }
+  };
+  const showSummary = Boolean(plan && !shared && plan.steps.length > 0 && plan.completedAt && !readDismissed(dismissStorageKey));
 
   useEffect(() => {
     if (!showSummary || canSaveToPage !== undefined) return;
@@ -265,15 +279,15 @@ function PlanBarInner({ conversationId, busy = false, canSaveToPage }: PlanBarPr
   };
 
   /** 先乐观更新，再调用接口；失败时恢复原样并提示 */
-  const mutate = async (optimistic: LearningPlan | null, call: () => Promise<LearningPlan | void>, failure: string) => {
+  const mutate = async (optimistic: LearningPlan | null, call: () => Promise<LearningPlan>, failure: string) => {
     const snapshot = planRef.current;
     commit(optimistic);
     try {
       const result = await call();
-      if (result) {
-        const current = planRef.current;
-        if (!current || result.version >= current.version) commit({ ...result, conversationId });
-      }
+      const current = planRef.current;
+      if (!current || result.version >= current.version) commit({ ...result, conversationId });
+      // 主线和支线可能各有一条计划条，显示的是同一份
+      window.dispatchEvent(new CustomEvent<PlanEventDetail>(PLAN_EVENT, { detail: { conversationId, plan: result } }));
     } catch (error) {
       if (planRef.current === optimistic) commit(snapshot);
       flashNotice(tx("{failure}，已恢复：{message}", { failure: tx(failure), message: toApiError(error).message }));
@@ -321,8 +335,7 @@ function PlanBarInner({ conversationId, busy = false, canSaveToPage }: PlanBarPr
   const clearPlan = () => {
     setMenuOpen(false);
     setConfirmClear(false);
-    setExpanded(false);
-    void mutate(null, async () => { await planApi.clear(conversationId); }, "清空计划失败");
+    void mutate(null, () => planApi.clear(conversationId), "清空计划失败");
   };
 
   const markSent = (kind: "page" | "quiz" | "agenda") => {
@@ -390,7 +403,7 @@ function PlanBarInner({ conversationId, busy = false, canSaveToPage }: PlanBarPr
           className={styles.toggle}
           aria-expanded={expanded}
           aria-controls={listId}
-          onClick={() => setExpanded((open) => !open)}
+          onClick={toggleOpen}
           title={currentText}
         >
           <span className={styles.count}>{label}</span>
@@ -398,14 +411,14 @@ function PlanBarInner({ conversationId, busy = false, canSaveToPage }: PlanBarPr
             <span className={styles.fill} style={{ transform: `scaleX(${ratio})` }} />
           </span>
           <span
-            key={`${current?.step.id ?? "none"}:${current?.kind ?? ""}`}
+            key={expanded ? "title" : `${current?.step.id ?? "none"}:${current?.kind ?? ""}`}
             className={cx(
               styles.current,
-              current?.kind === "active" && styles.currentActive,
-              current?.kind === "awaiting" && styles.currentAwait,
+              !expanded && current?.kind === "active" && styles.currentActive,
+              !expanded && current?.kind === "awaiting" && styles.currentAwait,
             )}
           >
-            {currentText}
+            {expanded ? tx("学习计划") : currentText}
           </span>
           <ChevronDown size={14} className={cx(styles.chevron, expanded && styles.chevronOpen)} aria-hidden />
         </button>
@@ -446,6 +459,7 @@ function PlanBarInner({ conversationId, busy = false, canSaveToPage }: PlanBarPr
                 key={step.id}
                 step={step}
                 fresh={Boolean(fresh[step.id])}
+                busy={busy}
                 editing={editingId === step.id}
                 onStartEdit={() => setEditingId(step.id)}
                 onCancelEdit={() => setEditingId(null)}

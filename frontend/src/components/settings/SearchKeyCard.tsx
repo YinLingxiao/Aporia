@@ -471,7 +471,7 @@ function SearchProviderRow({
                 disabled={busy}
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="http://127.0.0.1:8080"
+                placeholder="https://search.example.com"
                 onChange={(event) => onChange({ baseUrl: event.target.value })}
               />
               {missingAddress && <span id={addressHintId} className={library.hint}>{tx("请先填写服务地址。")}</span>}

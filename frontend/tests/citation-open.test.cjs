@@ -46,6 +46,7 @@ function loadMarkdown(reactMarkdown) {
     if (name === 'lucide-react') return { Check: () => null, Copy: () => null };
     if (name === './LearningWidget') return { LearningWidget: () => null, WidgetLiveContext: React.createContext(false) };
     if (name === './widgets/VisualCard') return { VisualCard: () => null };
+    if (name === '@/lib/cx') return { cx: (...parts) => parts.filter(Boolean).join(' ') };
     if (name === './math') return { mathRemarkPlugins: [], mathRehypePlugins: [] };
     if (name === '@/lib/chat/mathDelimiters') return { normalizeMathDelimiters: (text) => text };
     return require(name);
@@ -68,6 +69,7 @@ function loadPanel() {
       pptxFrameDocument: () => '',
     };
     if (name === './chat/Markdown') return { Markdown: () => null };
+    if (name === '@/hooks/useDismissablePanel') return { useDismissablePanel: () => {} };
     return require(name);
   });
   return mod.exports;

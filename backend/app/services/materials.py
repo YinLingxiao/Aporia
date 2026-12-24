@@ -1,4 +1,5 @@
 """Small local course library with Chinese/English lexical search and source snapshots."""
+import base64
 import io
 import json
 import re
@@ -14,11 +15,13 @@ from pypdf import PdfReader
 from app.agents.llm import ProviderError
 from app.memory.store import Store, ensure_column, new_id, now
 from app.models.schemas import DEMO_STUDENT, Material as BaseMaterial, SourceReference
+from app.services.pdf_ocr import first_page_jpeg
 from app.services.office_readers import (
     Reading, read_doc, read_docx, read_ppt, read_pptx, read_xls, read_xlsx,
 )
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+COVER_TEXT = 400  # 卡片封面上能看到的字数
 MAX_TEXT = 200_000
 MAX_DOCUMENTS = 300  # 所有空间合计；每个空间放一门课的讲义，30 份很快就满
 MAX_PAGES = 200
@@ -693,6 +696,25 @@ class MaterialStore:
                 'pages': [{'page': page, 'text': '\n'.join(parts)} for page, parts in pages if parts],
                 'notes': [note for note in notes if isinstance(note, str)],
             }
+
+    def cover(self, document_id: str, student_id: str) -> dict | None:
+        """资料卡片的封面：PDF 给第一页小图；其他格式、原件丢失或打不开的 PDF 给开头几行字。"""
+        with self.store.connection() as db:
+            row = db.execute('SELECT kind FROM course_materials WHERE id = ? AND student_id = ?',
+                             (document_id, student_id)).fetchone()
+            if row is None:
+                return None
+            chunk = db.execute('SELECT content FROM course_chunks WHERE document_id = ? ORDER BY rowid LIMIT 1',
+                               (document_id,)).fetchone()
+        image = None
+        if row['kind'] == 'pdf' and self.originals is not None:
+            found = self.originals.get(document_id, student_id)
+            if found is not None:
+                try:
+                    image = 'data:image/jpeg;base64,' + base64.b64encode(first_page_jpeg(found[1])).decode('ascii')
+                except Exception:
+                    pass  # 加密或损坏的 PDF 画不出来，用文字代替
+        return {'image': image, 'text': chunk['content'][:COVER_TEXT] if chunk else ''}
 
     def list_materials(self, student_id: str, subject_id: str | None = None, unassigned: bool = False) -> list[Material]:
         """All materials by default; one Subject's, or only unassigned ones, when asked."""
