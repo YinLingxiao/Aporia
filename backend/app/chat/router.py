@@ -23,7 +23,7 @@ from app.models.model_library_schemas import ConversationModelUpdate
 from app.chat.plan import PlanStore
 from app.chat.service import ChatService
 from app.chat.skills import skill_import, system_skills, user_skills
-from app.chat.store import UNSET, ChatStore, is_system_event_row
+from app.chat.store import UNSET, ChatStore, is_scheduled_turn, is_system_event_row
 from app.code_sandbox.router import require_local as require_local_sandbox
 from app.auth.deps import current_student
 from app.memory import markdown_io
@@ -511,7 +511,8 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
             generation = service.begin(current_student(), conversation_id, existing, [row["id"] for row in replies],
                                        allow_run_code=allows_code(request))
         else:
-            user_id = store.add_user_message(conversation_id, body.content, body.client_request_id, mode=body.mode)
+            user_id = store.add_user_message(conversation_id, body.content, body.client_request_id, mode=body.mode,
+                                             page_id=body.page_id)
             generation = service.begin(current_student(), conversation_id, user_id, [], allow_run_code=allows_code(request))
         return stream(service.events(generation))
 
@@ -534,7 +535,7 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
             raise HTTPException(409, "本次发送已停止，请重新发送。")
         try:
             item = service.streams.enqueue(conversation_id, body.content, body.client_request_id,
-                                           allow_run_code=allows_code(request), mode=body.mode)
+                                           allow_run_code=allows_code(request), mode=body.mode, page_id=body.page_id)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
         if item["status"] == "pending":
@@ -584,6 +585,8 @@ def chat_router(store: ChatStore, service: ChatService, get_display_name=None, *
             raise HTTPException(409, "还没有可以重新生成回复的消息。")
         if blocked:
             raise HTTPException(409, "最后一条消息之后已有新内容，无法重新生成。")
+        if is_scheduled_turn(store.message_meta(user_id)):
+            raise HTTPException(409, "这条是定时任务发来的。想再看一次，请在左侧的定时任务里点“现在运行”。")
         replies = [row["id"] for row in store.replies(user_id)]
         return stream(service.events(service.begin(current_student(), conversation_id, user_id, replies,
                                                    allow_run_code=allows_code(request))))

@@ -1,6 +1,7 @@
 import type { AIConfigStatus } from "@/lib/api/ai-config";
 import type { AuthUser } from "@/lib/api/auth";
 import type { DataSource } from "@/lib/config";
+import type { LocalFilesBridge } from "@/lib/materials/localFiles";
 import type { HealthState } from "@/lib/types";
 
 declare global {
@@ -20,6 +21,10 @@ declare global {
         onShown: (listener: () => void) => () => void;
       };
       showMain?: () => void;
+      /** 把正在打印的那份页面存成 PDF，位置由用户在系统窗口里选 */
+      savePdf?: (name: string) => Promise<{ saved: boolean; error?: string }>;
+      /** 上传文件在电脑上的原件：同步新内容、写回修改 */
+      localFiles?: LocalFilesBridge;
       setTrayStatus?: (status: { todayCount?: number }) => void;
       getDesktopSettings?: () => Promise<{ closeToTray: boolean; openAtLogin: boolean }>;
       setDesktopSettings?: (

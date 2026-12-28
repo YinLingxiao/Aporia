@@ -98,6 +98,14 @@
   cursor: help;
 }
 
+.recognizing {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+
 .errorText {
   color: var(--red);
   font-size: var(--text-2xs);

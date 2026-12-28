@@ -254,7 +254,7 @@ test('通用：改名失焦即保存，清空名称会还原；删除要二次�
   assert.deepEqual(calls.delete, [], '第一次点只进入确认');
   tree = h.render(mod.SpaceSettingsDialog, props, keep);
   const radios = () => collect(tree, (n) => n.type === 'input' && n.props?.type === 'radio');
-  assert.equal(textOf(collect(tree, (n) => n.type === 'legend')[0]), '空间资料去向');
+  assert.equal(textOf(collect(tree, (n) => n.type === 'legend')[0]), '空间里的资料和页面');
   assert.deepEqual(radios().map((input) => input.props.checked), [true, false]);
   radios()[1].props.onChange();
   tree = h.render(mod.SpaceSettingsDialog, props, keep);
@@ -284,7 +284,7 @@ test('空间列表删除前询问资料去向，默认转为通用资料', async
   assert.deepEqual(deletions, []);
 
   const tree = render();
-  assert.equal(textOf(collect(tree, (n) => n.type === 'legend')[0]), '空间资料去向');
+  assert.equal(textOf(collect(tree, (n) => n.type === 'legend')[0]), '空间里的资料和页面');
   const radios = collect(tree, (n) => n.type === 'input' && n.props?.type === 'radio');
   assert.deepEqual(radios.map((input) => input.props.checked), [true, false]);
   await deleteButton(tree).props.onClick();

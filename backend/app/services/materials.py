@@ -1,5 +1,6 @@
 """Small local course library with Chinese/English lexical search and source snapshots."""
 import base64
+import hashlib
 import io
 import json
 import re
@@ -19,6 +20,7 @@ from app.services.pdf_ocr import first_page_jpeg
 from app.services.office_readers import (
     Reading, read_doc, read_docx, read_ppt, read_pptx, read_xls, read_xlsx,
 )
+from app.services.slide_images import collect_pictures, without_picture_notes
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 COVER_TEXT = 400  # 卡片封面上能看到的字数
@@ -42,11 +44,19 @@ class UploadGuard:
 
 
 CHUNK_SIZE = 1000
+PENDING_PICTURES = '图片正在识别，识别完会自动补上。'
 UNIT_LABELS = {'pdf': '页', 'docx': '节', 'pptx': '张幻灯片', 'xlsx': '个工作表', 'text': '页'}
 # 旧版二进制格式存成对应的新格式类型（界面、技能、检索都按新格式处理），文件名保留原样
 LEGACY_KINDS = {'doc': 'docx', 'ppt': 'pptx', 'xls': 'xlsx'}
-SUPPORTED = {'pdf', 'txt', 'md', 'csv', 'docx', 'pptx', 'xlsx', *LEGACY_KINDS}
-SUPPORTED_HINT = 'PDF、Word（.docx / .doc）、PowerPoint（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown 或 CSV'
+# 代码和配置按纯文本读，类型记作 txt，文件名保留原来的扩展名
+CODE_EXTENSIONS = {
+    'py', 'java', 'c', 'h', 'cpp', 'cc', 'hpp', 'cs', 'go', 'rs', 'kt', 'swift', 'php', 'rb', 'r', 'm', 'lua',
+    'js', 'jsx', 'ts', 'tsx', 'html', 'css', 'vue', 'json', 'xml', 'yaml', 'yml', 'toml', 'ini', 'sql', 'sh', 'ps1', 'bat',
+    'tex', 'v', 'sv', 'vhd', 'vhdl', 'asm', 's', 'log',
+}
+TEXT_EXTENSIONS = {'txt', 'md', 'csv'} | CODE_EXTENSIONS
+SUPPORTED = {'pdf', 'docx', 'pptx', 'xlsx', *LEGACY_KINDS, *TEXT_EXTENSIONS}
+SUPPORTED_HINT = 'PDF、Word（.docx / .doc）、PowerPoint（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown、CSV 或代码'
 
 
 class ScannedPdfError(HTTPException):
@@ -58,6 +68,8 @@ class Material(BaseMaterial):
     kind: Literal['pdf', 'txt', 'md', 'csv', 'docx', 'pptx', 'xlsx']
     # 原始文件字节数：前端预览面板用它在拉取整份文件前决定要不要降级成「下载查看」
     size_bytes: int = 0
+    # 文字已经能用，图片还在后台识别
+    recognizing: bool = False
 
 
 def outline_for(pages: list[tuple[int | None, str]]) -> list[str]:
@@ -195,7 +207,18 @@ def extract_document(filename: str, data: bytes, *, allow_empty: bool = False) -
         if ext == 'pdf':
             raise ScannedPdfError(422, '这份 PDF 是扫描图片，暂不支持识别文字')
         raise HTTPException(422, '没有提取到文字，请选择包含文字的资料。')
-    return LEGACY_KINDS.get(ext, ext), reading
+    return 'txt' if ext in CODE_EXTENSIONS else LEGACY_KINDS.get(ext, ext), reading
+
+
+def with_recognized(reading: Reading, recognized: dict[int, str], notes: list[str]) -> Reading:
+    """识图模型读出的文字（图片、扫描页）不在原件里：按页并回重新解析出来的原文，说明用识别时那份。"""
+    if not recognized:
+        return reading
+    by_number = dict(reading.pages)
+    for number, found in recognized.items():
+        base = by_number.get(number, '')
+        by_number[number] = found if found in base else (base + '\n\n' + found if base.strip() else found)
+    return Reading(sorted(by_number.items()), notes or reading.notes, extra=recognized)
 
 
 def extract(filename: str, data: bytes) -> tuple[str, list[tuple[int | None, str]]]:
@@ -224,6 +247,37 @@ def folder_wire(row: sqlite3.Row) -> dict:
 
 
 
+def _material(row) -> Material:
+    values = dict(row)
+    return Material(**values, recognizing=values.get('recognition') == 'reading')
+
+
+def _page_count(kind: str, pages: list) -> int:
+    return len(pages) if kind in {'pdf', 'docx', 'pptx', 'xlsx'} else 0
+
+
+def _records(document_id: str, pages: list[tuple[int | None, str]]) -> list[tuple]:
+    return [(new_id('source'), document_id, text, page, start if page is None else None, end if page is None else None)
+            for page, content in pages for text, start, end in chunks(content) if text.strip()]
+
+
+def _insert_records(db: sqlite3.Connection, records: list[tuple]) -> None:
+    db.executemany('INSERT INTO course_chunks VALUES (?, ?, ?, ?, ?, ?)', records)
+    db.executemany('INSERT INTO course_index(chunk_id, terms) VALUES (?, ?)',
+                   [(record[0], ' '.join(terms(record[2]))) for record in records])
+
+
+def _reading_columns(reading: Reading) -> tuple[str, int, str, str]:
+    """outline_json、chars、notes_json、ocr_json"""
+    return (json.dumps(outline_for(reading.pages), ensure_ascii=False), sum(len(text) for _, text in reading.pages),
+            json.dumps(reading.notes, ensure_ascii=False),
+            json.dumps({str(page): text for page, text in reading.extra.items()}, ensure_ascii=False))
+
+
+def _pictures_json(reading: Reading) -> str:
+    return json.dumps(reading.pictures, ensure_ascii=False)
+
+
 class MaterialStore:
     def __init__(self, store: Store):
         self.store = store
@@ -234,6 +288,10 @@ class MaterialStore:
         self.ocr = None
         # async (kind, 原件字节, Reading) -> Reading：把课件 / Word 文档里的图片交给识图模型，文字并回对应的页或节
         self.slide_ocr = None
+        # RecognitionQueue：图片在后台识别。由 main.py 挂上；没有时上传要等图片识别完
+        self.recognizer = None
+        # () -> bool：配置了识图模型没有。没配置就不用排队，当场写明「图片没有读取」
+        self.vision_ready = None
 
     def initialize(self):
         with self.store.connection() as db:
@@ -267,6 +325,12 @@ class MaterialStore:
             ensure_column(db, 'course_materials', 'ocr_json', "TEXT NOT NULL DEFAULT '{}'")
             # 原始文件字节数：预览面板用它判断要不要降级，历史记录没有这列时统一按 0（会直接尝试渲染，不影响正确性）
             ensure_column(db, 'course_materials', 'size_bytes', 'INTEGER NOT NULL DEFAULT 0')
+            # 原件内容的指纹：同一份文件再次上传时，已经识别过的图片不再识别
+            ensure_column(db, 'course_materials', 'sha256', "TEXT NOT NULL DEFAULT ''")
+            # 'reading' 表示图片还在后台识别，其余时候为空
+            ensure_column(db, 'course_materials', 'recognition', "TEXT NOT NULL DEFAULT ''")
+            # 每张图片识别出的文字（模型/图片指纹 → 文字）；跟着资料一起删除
+            ensure_column(db, 'course_materials', 'pictures_json', "TEXT NOT NULL DEFAULT '{}'")
 
     def migrate_legacy_owner(self, student_id: str) -> None:
         """Reassign uploads from the old fixed API identity to the local profile."""
@@ -283,9 +347,145 @@ class MaterialStore:
             db.execute('UPDATE course_materials SET student_id = ? WHERE student_id = ?',
                        (student_id, DEMO_STUDENT))
 
+    async def add_upload(self, student_id: str, filename: str, data: bytes, subject_id: str | None = None,
+                         guard: UploadGuard | None = None, folder_id: str | None = None) -> Material:
+        """上传入口用这个：文字先入库、马上能用，图片交给后台识别。
+
+        没有任何文字的文件（扫描件、全是图片的课件）没有东西可以先用，仍然等识别完再返回，读不出来也照旧当场报错。
+        """
+        from starlette.concurrency import run_in_threadpool
+
+        preread = await run_in_threadpool(self._text_first, filename, data)
+        if preread is None:
+            return await self.add_with_ocr(student_id, filename, data, subject_id, guard, folder_id)
+        material = await run_in_threadpool(self.add, student_id, filename, data, subject_id, preread, guard,
+                                           validate_subject=True, folder_id=folder_id, recognizing=True)
+        self.recognizer.enqueue(material.id, student_id)
+        return material
+
+    def _text_first(self, filename: str, data: bytes) -> tuple[str, Reading] | None:
+        """有文字、又有图片要识别的课件和 Word：返回能马上入库的文字。其余返回 None，走完整流程。"""
+        if (PurePosixPath(filename).suffix.lower() not in ('.ppt', '.pptx', '.docx') or len(data) > MAX_UPLOAD_BYTES
+                or self.slide_ocr is None or self.originals is None
+                or self.recognizer is None or not self.recognizer.running
+                or (self.vision_ready is not None and not self.vision_ready())):
+            return None
+        kind, reading = extract_document(filename, data, allow_empty=True)
+        if not any(text.strip() for _, text in reading.pages):
+            return None
+        try:
+            waiting = bool(collect_pictures(kind, data, convert=False).pictures)
+        except Exception:  # noqa: BLE001 - 图片只是增强，数不出来就走完整流程
+            return None
+        return (kind, reading) if waiting else None
+
+    def known_pictures(self, student_id: str, data: bytes, document_id: str | None = None) -> dict[str, str]:
+        """识别过的图片：同一份文件以前上传过，或这份资料的上一个版本里就有。"""
+        found: dict[str, str] = {}
+        with self.store.connection() as db:
+            for row in db.execute('SELECT pictures_json FROM course_materials WHERE student_id = ? AND (sha256 = ? OR id = ?)',
+                                  (student_id, hashlib.sha256(data).hexdigest(), document_id or '')):
+                found.update(json.loads(row['pictures_json'] or '{}'))
+        return found
+
+    def unfinished_recognition(self) -> list[tuple[str, str]]:
+        """上次退出时图片还没识别完的资料。"""
+        with self.store.connection() as db:
+            return [(row['id'], row['student_id']) for row in db.execute(
+                "SELECT id, student_id FROM course_materials WHERE recognition = 'reading' ORDER BY created_at")]
+
+    def recognizing(self, document_id: str, student_id: str) -> bool:
+        with self.store.connection() as db:
+            return db.execute("SELECT 1 FROM course_materials WHERE id = ? AND student_id = ? AND recognition = 'reading'",
+                              (document_id, student_id)).fetchone() is not None
+
+    async def recognize_pictures(self, document_id: str, student_id: str) -> None:
+        """后台任务：识别一份资料里的图片，把文字并回对应的页。识别失败时保留已有的文字。"""
+        from starlette.concurrency import run_in_threadpool
+
+        found = await run_in_threadpool(self.originals.get, document_id, student_id) if self.originals else None
+        if found is None or self.slide_ocr is None:
+            await run_in_threadpool(self._finish_recognition, document_id, student_id, None, None)
+            return
+        record, data = found
+        reading = None
+        try:
+            kind, reading = await run_in_threadpool(extract_document, record['name'], data, allow_empty=True)
+            reading.pictures = await run_in_threadpool(self.known_pictures, student_id, data, document_id)
+            reading = await self.slide_ocr(kind, data, reading)
+        except Exception:  # noqa: BLE001 - 图片只是增强，失败时保留已读到的文字
+            reading = None
+        await run_in_threadpool(self._finish_recognition, document_id, student_id, hashlib.sha256(data).hexdigest(), reading)
+
+    def _finish_recognition(self, document_id: str, student_id: str, sha256: str | None, reading: Reading | None) -> None:
+        with self.store.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute("SELECT sha256 FROM course_materials WHERE id = ? AND student_id = ? AND recognition = 'reading'",
+                             (document_id, student_id)).fetchone()
+            # 期间被删除，或内容换成了新版本：这次的结果不再适用
+            if row is None or (sha256 is not None and row['sha256'] != sha256):
+                return
+            if reading is None:
+                db.execute("UPDATE course_materials SET recognition = '' WHERE id = ?", (document_id,))
+                return
+            self._write_reading(db, document_id, reading)
+
+    @staticmethod
+    def _write_reading(db: sqlite3.Connection, document_id: str, reading: Reading, recognizing: bool = False) -> None:
+        """整份换掉正文、索引和目录。预览和摘录按 rowid 还原顺序，所以不能只补一部分。"""
+        records = _records(document_id, reading.pages)
+        db.execute('DELETE FROM course_index WHERE chunk_id IN (SELECT id FROM course_chunks WHERE document_id = ?)', (document_id,))
+        db.execute('DELETE FROM course_chunks WHERE document_id = ?', (document_id,))
+        _insert_records(db, records)
+        kind = db.execute('SELECT kind FROM course_materials WHERE id = ?', (document_id,)).fetchone()['kind']
+        db.execute('UPDATE course_materials SET page_count = ?, chunk_count = ?, outline_json = ?, chars = ?, notes_json = ?, '
+                   'ocr_json = ?, recognition = ? WHERE id = ?',
+                   (_page_count(kind, reading.pages), len(records), *_reading_columns(reading),
+                    'reading' if recognizing else '', document_id))
+        if not recognizing:  # 换了新版本、还在识别时先留着旧的，没变的图片不用重新识别
+            db.execute('UPDATE course_materials SET pictures_json = ? WHERE id = ?', (_pictures_json(reading), document_id))
+
+    def replace_content(self, document_id: str, student_id: str, data: bytes) -> Material | None:
+        """学生在电脑上改过原文件（或把 AI 的修改写回了原文件）：资料库里的这份跟着换成新内容，id 不变。"""
+        with self.store.connection() as db:
+            row = db.execute('SELECT * FROM course_materials WHERE id = ? AND student_id = ?', (document_id, student_id)).fetchone()
+        if row is None:
+            return None
+        sha256 = hashlib.sha256(data).hexdigest()
+        if row['sha256'] == sha256:
+            return _material(row)
+        preread = self._text_first(row['title'], data)
+        kind, reading = preread or extract_document(row['title'], data)
+        if kind != row['kind']:
+            raise HTTPException(409, '文件类型变了，请重新上传。')
+        with self.store.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM course_materials WHERE id = ? AND student_id = ?', (document_id, student_id)).fetchone():
+                return None
+            self._write_reading(db, document_id, reading, recognizing=preread is not None)
+            db.execute('UPDATE course_materials SET sha256 = ?, size_bytes = ? WHERE id = ?', (sha256, len(data), document_id))
+            row = db.execute('SELECT * FROM course_materials WHERE id = ?', (document_id,)).fetchone()
+        if self.originals is not None:
+            self.originals.save_original(document_id, student_id, row['title'], kind, data)
+        if preread is not None:
+            self.recognizer.enqueue(document_id, student_id)
+        return _material(row)
+
+    def fingerprint(self, document_id: str, student_id: str) -> str | None:
+        """资料当前内容的 sha256；旧资料没记过，用原件补算。"""
+        with self.store.connection() as db:
+            row = db.execute('SELECT sha256 FROM course_materials WHERE id = ? AND student_id = ?',
+                             (document_id, student_id)).fetchone()
+        if row is None:
+            return None
+        if not row['sha256'] and self.originals is not None:
+            found = self.originals.get(document_id, student_id)
+            return hashlib.sha256(found[1]).hexdigest() if found is not None else ''
+        return row['sha256']
+
     async def add_with_ocr(self, student_id: str, filename: str, data: bytes, subject_id: str | None = None,
                            guard: UploadGuard | None = None, folder_id: str | None = None) -> Material:
-        """上传入口用这个：扫描版 PDF 先尝试让识图模型转写，其余和 add 一样。"""
+        """完整流程：扫描版 PDF 先尝试让识图模型转写，课件和 Word 等图片识别完，其余和 add 一样。"""
         from starlette.concurrency import run_in_threadpool
 
         extension = PurePosixPath(filename).suffix.lower()
@@ -311,6 +511,7 @@ class MaterialStore:
         from starlette.concurrency import run_in_threadpool
 
         kind, reading = await run_in_threadpool(extract_document, filename, data, allow_empty=True)
+        reading.pictures = await run_in_threadpool(self.known_pictures, student_id, data)
         try:
             reading = await self.slide_ocr(kind, data, reading)
         except Exception:  # noqa: BLE001 - 图片只是增强，失败时保留已读到的文字
@@ -565,7 +766,7 @@ class MaterialStore:
 
     def add(self, student_id: str, filename: str, data: bytes, subject_id: str | None = None,
             preread: tuple[str, Reading] | None = None, guard: UploadGuard | None = None,
-            *, validate_subject: bool = False, folder_id: str | None = None) -> Material:
+            *, validate_subject: bool = False, folder_id: str | None = None, recognizing: bool = False) -> Material:
         if len(data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, '单份资料不能超过 100 MB。')
         title = PurePosixPath(filename.replace('\\', '/')).name
@@ -573,13 +774,12 @@ class MaterialStore:
         kind, reading = preread if preread is not None else extract_document(title, data)
         pages = reading.pages
         document_id = new_id('material')
-        records = [(new_id('source'), document_id, text, page,
-                    start if page is None else None, end if page is None else None)
-                   for page, content in pages for text, start, end in chunks(content) if text.strip()]
+        records = _records(document_id, pages)
         material = Material(id=document_id, title=title, kind=kind,
-                            page_count=len(pages) if kind in {'pdf', 'docx', 'pptx', 'xlsx'} else 0,
+                            page_count=_page_count(kind, pages),
                             chunk_count=len(records), created_at=now(), subject_id=subject_id,
-                            folder_id=folder_id, size_bytes=len(data))
+                            folder_id=folder_id, size_bytes=len(data), recognizing=recognizing)
+        sha256 = hashlib.sha256(data).hexdigest()
         with self.store.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             if guard is not None and guard.cancelled.is_set():
@@ -592,16 +792,12 @@ class MaterialStore:
             if count >= MAX_DOCUMENTS:
                 raise HTTPException(409, f'最多保存 {MAX_DOCUMENTS} 份资料，请删除不需要的资料后再上传。')
             db.execute('INSERT INTO course_materials(id, student_id, title, kind, page_count, chunk_count, created_at, '
-                       'subject_id, outline_json, chars, notes_json, ocr_json, size_bytes, folder_id) '
-                       'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                       'subject_id, outline_json, chars, notes_json, ocr_json, size_bytes, folder_id, sha256, recognition, pictures_json) '
+                       'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                        (document_id, student_id, title, kind, material.page_count, len(records), material.created_at,
-                        subject_id, json.dumps(outline_for(pages), ensure_ascii=False), sum(len(text) for _, text in pages),
-                        json.dumps(reading.notes, ensure_ascii=False),
-                        json.dumps({str(page): text for page, text in reading.extra.items()}, ensure_ascii=False),
-                        len(data), folder_id))
-            db.executemany('INSERT INTO course_chunks VALUES (?, ?, ?, ?, ?, ?)', records)
-            db.executemany('INSERT INTO course_index(chunk_id, terms) VALUES (?, ?)',
-                           [(record[0], ' '.join(terms(record[2]))) for record in records])
+                        subject_id, *_reading_columns(reading), len(data), folder_id, sha256,
+                        'reading' if recognizing else '', _pictures_json(reading)))
+            _insert_records(db, records)
         if guard is not None:
             guard.inserted = document_id
         if self.originals is not None:
@@ -635,7 +831,9 @@ class MaterialStore:
             result = dict(id=row['id'], name=row['title'], kind=kind, units=row['page_count'] or 1,
                           unit_label=UNIT_LABELS[kind], chars=row['chars'],
                           outline=json.loads(row['outline_json']), subject_id=row['subject_id'],
-                          notes=json.loads(row['notes_json'] or '[]'))
+                          notes=json.loads(row['notes_json'] or '[]'), recognizing=row['recognition'] == 'reading')
+            if result['recognizing']:
+                result['notes'] = without_picture_notes(result['notes'])
             if excerpt:
                 # rowid preserves original extraction order, including chunks on the same page.
                 preview = ''
@@ -657,7 +855,7 @@ class MaterialStore:
         """
         with self.store.connection() as db:
             row = db.execute(
-                'SELECT title, kind, notes_json FROM course_materials WHERE id = ? AND student_id = ?',
+                'SELECT title, kind, notes_json, recognition FROM course_materials WHERE id = ? AND student_id = ?',
                 (document_id, student_id),
             ).fetchone()
             if row is None:
@@ -689,6 +887,8 @@ class MaterialStore:
                 notes = json.loads(row['notes_json'] or '[]')
             except (ValueError, TypeError):
                 notes = []
+            if row['recognition'] == 'reading':
+                notes = [*without_picture_notes(notes), PENDING_PICTURES]
             return {
                 'title': row['title'],
                 'kind': row['kind'],
@@ -723,7 +923,7 @@ class MaterialStore:
                 SELECT * FROM course_materials WHERE student_id = ?
                 AND (? = 0 OR subject_id IS NULL) AND (? IS NULL OR subject_id = ?) ORDER BY created_at DESC
             ''', (student_id, int(unassigned), subject_id, subject_id)).fetchall()
-            return [Material(**dict(row)) for row in rows]
+            return [_material(row) for row in rows]
 
     def move(self, document_id: str, student_id: str, subject_id: str | None,
              folder_id: str | None = None, *, keep_folder: bool = False) -> Material | None:
@@ -740,7 +940,7 @@ class MaterialStore:
                 self._check_folder(db, student_id, target_folder, subject_id)
             db.execute('UPDATE course_materials SET subject_id = ?, folder_id = ? WHERE id = ?',
                        (subject_id, target_folder, document_id))
-            return Material(**(dict(row) | {'subject_id': subject_id, 'folder_id': target_folder}))
+            return _material(dict(row) | {'subject_id': subject_id, 'folder_id': target_folder})
 
     def _delete_records(self, db: sqlite3.Connection, student_id: str, document_ids: list[str]) -> None:
         if not document_ids:
@@ -764,6 +964,8 @@ class MaterialStore:
             if not db.execute('SELECT id FROM course_materials WHERE id = ? AND student_id = ?', (document_id, student_id)).fetchone():
                 return False
             self._delete_records(db, student_id, [document_id])
+        if self.recognizer is not None:
+            self.recognizer.discard(document_id)
         return True
 
     def search_scoped(self, student_id: str, query: str, limit: int, subject_id: str | None) -> list[SourceReference]:

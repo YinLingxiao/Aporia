@@ -23,8 +23,15 @@ DEFINITIONS = [
         "type": "function",
         "function": {
             "name": OVERVIEW_TOOL,
-            "description": "读取全部学习空间的学情概览与候选复习项（只读，数字与依据由程序计算）。回答“该先学什么”前先调用此工具。",
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+            "description": (
+                "读取学情（只读，数字与依据由程序计算）。不传参数：全部学习空间的概览与候选复习项，回答“该先学什么”前先这样调用。"
+                "传 space_id：看某一个空间的详情，包括它的 Memory.md、每个知识点的掌握情况和支线列表。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"space_id": {"type": "string", "description": "概览里 spaces 的 id"}},
+                "additionalProperties": False,
+            },
         },
     },
     {
@@ -79,6 +86,18 @@ def _serialize_within(data: dict, limit: int) -> str:
     while spaces and len(text) > limit:
         spaces.pop()
         text = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
+    return text
+
+
+def _serialize_detail(data: dict, limit: int) -> str:
+    """Same idea for one space: drop the least useful tail of each list and say how much was left out."""
+    trimmed = {**data, **{key: list(data[key]) for key in ("points", "threads", "memory_md")}}
+    text = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
+    for key, keep in (("points", 40), ("threads", 10), ("points", 0), ("threads", 0), ("memory_md", 0)):
+        while len(text) > limit and len(trimmed[key]) > keep:
+            trimmed[key].pop()
+            trimmed.setdefault("omitted", {})[key] = len(data[key]) - len(trimmed[key])
+            text = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
     return text
 
 
@@ -148,8 +167,14 @@ def run(name: str, arguments: dict, ctx) -> str:
     if name == OVERVIEW_TOOL:
         if not getattr(ctx, "allow_learning_overview", False):
             raise ToolError("只有助理对话可以调用 learning_overview。")
-        if arguments:
-            raise ToolError("learning_overview 不接受参数。")
+        if set(arguments) - {"space_id"}:
+            raise ToolError("learning_overview 只接受 space_id。")
+        space_id = str(arguments.get("space_id") or "").strip()
+        if space_id:
+            detail = overview.space_detail(ctx.store, ctx.student_id, space_id)
+            if detail is None:
+                raise ToolError("没有这个学习空间。先不带参数调用一次，从 spaces 里取 id。")
+            return _serialize_detail(detail, MAX_RESULT)
         data = overview.learning_overview(ctx.store, ctx.student_id)
         return _serialize_within(data, MAX_RESULT)
 

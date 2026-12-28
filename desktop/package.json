@@ -33,6 +33,8 @@
       "zoom.js",
       "dataReset.js",
       "dataLocation.js",
+      "localFiles.js",
+      "pdf.js",
       "startup.html",
       "icon.ico",
       "icon.png"

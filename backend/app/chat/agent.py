@@ -5,10 +5,11 @@ import logging
 import re
 import sqlite3
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, datetime
 
 from app.agent_tools import parse_arguments, skill_manage
 from app.agent_tools.guard import ToolError
+from app.chat.prompts.assistant import SCHEDULED_TURN_HINT
 from app.chat.prompts import (
     CHAT_PROMPT,
     CHAT_ROLE_BARE_PROMPT,
@@ -39,6 +40,8 @@ from app.services.reference_guard import declared_verdict
 logger = logging.getLogger(__name__)
 
 PLAN_TOOLS = {"update_plan", "plan_steps"}
+# 正开着的页面每轮随消息带上的正文长度，更长的由模型用 read_page 接着读
+OPEN_PAGE_CHARS = 16_000
 PROPOSE_REVIEW_TOOL = "propose_review"
 PROPOSE_REVIEW_DEFINITION = {
     "type": "function",
@@ -344,14 +347,15 @@ def chat_messages(
     compressed_summary: str | None = None,
     compressed_up_to_seq: int = 0,
     learning_plan: dict | None = None, plan_user_events: list[str] | None = None,
-    attached_files: list[dict] | None = None, *, earlier_files: list[dict] | None = None, system_turn: bool = False,
+    attached_files: list[dict] | None = None, *, earlier_files: list[dict] | None = None, generated_files: list[dict] | None = None, system_turn: bool = False,
     image_question: str | None = None, mode: str | None = None,
     quiz_attempts: list[dict] | None = None, code_runs: list[dict] | None = None, onboarding_interview: bool = False,
     recent_conversations: list[dict] | None = None,
     review_items: list[dict] | None = None,
     user_skill_catalog: list[dict] | None = None,
     learned_methods: list[dict] | None = None, skill_supplements: dict[str, list[dict]] | None = None,
-    space_gaps: dict | None = None,
+    space_gaps: dict | None = None, open_page: dict | None = None, pages: list[dict] | None = None,
+    scheduled_turn: bool = False,
 ) -> list[dict]:
     # Ordered from stable to volatile so provider prefix caches cover the prompt and the whole history;
     # only the trailing turn context (and the new message) is fresh input each turn.
@@ -405,8 +409,13 @@ def chat_messages(
         "learner_memories": [memory_brief(m, scope) for m, scope in memories if m.kind != "preference"],
         "preference_evidence": [memory_brief(m, scope) for m, scope in memories if m.kind == "preference"],
         "active_exercise": None if is_assistant else (problem_brief(exercise) if exercise else None),
-        "course_sources": [] if is_assistant else [s.model_dump(include={"id", "document_id", "label", "title", "page", "excerpt", "source"}) for s in sources],
+        "course_sources": [s.model_dump(include={"id", "document_id", "label", "title", "page", "excerpt", "source"}) for s in sources],
     }
+    if is_assistant:
+        moment = datetime.now()
+        turn["now"] = f"{moment:%Y-%m-%d %H:%M} 周{'一二三四五六日'[moment.weekday()]}"
+    if scheduled_turn:
+        turn["scheduled_task_hint"] = SCHEDULED_TURN_HINT
     if not system_turn:
         legacy_skill = role_info.get("delegated_skill")
         if role_name == "chat" and onboarding_interview:
@@ -421,7 +430,7 @@ def chat_messages(
         turn["space_gaps"] = space_gaps
     if learning_plan and not is_assistant:
         turn["learning_plan"] = learning_plan
-    if attached_files and not is_assistant:
+    if attached_files:
         turn["attached_files"] = attached_files
         turn["attachment_guidance"] = attachment_guidance(role_name, mode)
         by_id = {item['id']: item for item in attached_files}
@@ -429,12 +438,31 @@ def chat_messages(
             if reference.document_id in by_id:
                 source['document_id'] = reference.document_id
                 source['unit_label'] = by_id[reference.document_id]['unit_label']
-    if earlier_files and not is_assistant:
+    if earlier_files:
         turn["earlier_files"] = [{key: value for key, value in item.items() if key != "subject_id"} for item in earlier_files]
         turn["earlier_files_hint"] = (
+            "这是对方之前发来的文件，正文已不在上下文里。这轮问到其中内容时，用 read_document 按 id 读对应的页再答；没问到就不用管。"
+            if is_assistant else
             "这是用户之前引用过的文件（支线里也包括主对话引用过的），正文已不在上下文里。本轮问到其中内容时，"
             "用 read_document 按 id 读对应的页，或先检索再回答；没问到就不用管。"
         )
+    if generated_files:
+        turn["generated_files"] = generated_files
+        turn["generated_files_hint"] = (
+            "这段对话里你生成或改过的文件，都是最新版本。用户要接着改时，用这里的 id 调用 edit_document，之前的修改才不会丢；"
+            "edited_from 是它改自哪份上传的文件。没提到就不用管。"
+        )
+    if open_page:
+        content = open_page["content"]
+        turn["open_page"] = {"id": open_page["id"], "title": open_page["title"], "content": content[:OPEN_PAGE_CHARS]}
+        turn["open_page_hint"] = (
+            "对方正开着这一页跟你说话，“这里”“第三部分”指的就是它，content 是它现在的样子，和之前聊到的不一样时以它为准。"
+            "要你改，就用 edit_page 直接改" + ("，不用交给支线" if role_name == "main" else "") + "，只动说到的地方；只是问问题就直接回答，不改页面。"
+            "对方一边看页面一边看你的回复，说一两句就够。"
+        ) + ("" if len(content) <= OPEN_PAGE_CHARS else "这一页很长，content 只到前面一部分，后面的用 read_page 读。")
+    if pages:
+        turn["pages"] = pages
+        turn["pages_hint"] = "这里已有的页面，只列了标题。对方提到其中一页时，先用 read_page 读，再回答或用 edit_page 改；没提到就不用管。"
     if plan_user_events and not is_assistant:
         turn["plan_user_events"] = plan_user_events
     if quiz_attempts and not is_assistant:

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from "react";
 import {
   BookOpen, ChevronDown, FileCode2, FileSpreadsheet, FileText, FileType, Folder, FolderPlus, LayoutGrid,
   List, MoreHorizontal, PanelLeftOpen, Plus, Presentation, Search, Sheet, Trash2, Upload, X,
@@ -16,6 +16,7 @@ import { useMaterialFolders } from "@/components/materials/useMaterialFolders";
 import folderStyles from "@/components/materials/folders.module.css";
 import { useI18n } from "@/components/LanguageProvider";
 import { createMaterialClient } from "@/lib/api/material-client";
+import { usePollWhile } from "@/lib/materials/recognition";
 import { toApiError } from "@/lib/api/errors";
 import { DOCUMENT_EXTENSIONS, MAX_UPLOAD_BYTES } from "@/lib/chat/attachments";
 import type { Subject } from "@/lib/chat/types";
@@ -122,6 +123,7 @@ export function MaterialLibrary({
   subjects = [],
   sidebarOpen = true,
   onOpenSidebar,
+  tabs,
 }: {
   enabled: boolean;
   onBack?: () => void;
@@ -130,6 +132,8 @@ export function MaterialLibrary({
   subjects?: Subject[];
   sidebarOpen?: boolean;
   onOpenSidebar?: () => void;
+  /** 标题旁的“文件 / 页面”切换 */
+  tabs?: ReactNode;
 }) {
   const { lang, t, tx } = useI18n();
   const client = useMemo(() => createMaterialClient(), []);
@@ -177,6 +181,8 @@ export function MaterialLibrary({
       setLoading(false);
     }
   }, [client, lang, t]);
+
+  usePollWhile(enabled && documents.some((doc) => doc.recognizing), async () => setDocuments(await client.list({})));
 
   // 「全部」不显示文件夹；通用资料库与单个空间各有一棵树
   const scopeKey: string | null | undefined = scopeFilter === "all"
@@ -239,7 +245,7 @@ export function MaterialLibrary({
     // 后缀决定归档类型：.doc/.ppt/.xls 归到对应的新版 Office 类型，和后端 LEGACY_KINDS 一致。
     const kind = kindFromFilename(file.name);
     if (!kind) {
-      setError(tx("请上传 PDF、Word（.docx / .doc）、PowerPoint（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown 或 CSV 文件。"));
+      setError(tx("请上传 PDF、Word（.docx / .doc）、PowerPoint（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown、CSV 或代码文件。"));
       return;
     }
     const targetScope = targetSubjectId ?? null;
@@ -473,7 +479,10 @@ export function MaterialLibrary({
       <div className={styles.container}>
         {/* 顶栏：左标题「资料库」，右网格/列表切换 + 搜索框 + 新建/上传按钮 */}
         <header className={styles.header}>
-          <h1 id="materials-title" className={styles.title}>{t("materials.libraryTitle")}</h1>
+          <div className={styles.titleGroup}>
+            <h1 id="materials-title" className={styles.title}>{t("materials.libraryTitle")}</h1>
+            {tabs}
+          </div>
 
           <div className={styles.toolbar}>
             {/* 网格 / 列表视图切换器（参照图 2/3/4） */}
@@ -778,7 +787,7 @@ export function MaterialLibrary({
                     }}
                     title={t("materials.preview")}
                   >
-                    <MaterialCover id={doc.id} client={client} fallback={<FileKindIcon kind={doc.kind} size="lg" />} />
+                    <MaterialCover key={doc.sizeBytes} id={doc.id} version={doc.sizeBytes} client={client} fallback={<FileKindIcon kind={doc.kind} size="lg" />} />
                   </div>
 
                   <div className={styles.gridCardFoot}>
@@ -786,7 +795,8 @@ export function MaterialLibrary({
                       {space ? space.name : t("materials.general")}
                     </span>
                     <span>
-                      {doc.pageCount > 0 ? t("materials.pageCount", { count: doc.pageCount }) : t("materials.chunks", { count: doc.chunkCount })}
+                      {doc.recognizing ? tx("图片识别中")
+                        : doc.pageCount > 0 ? t("materials.pageCount", { count: doc.pageCount }) : t("materials.chunks", { count: doc.chunkCount })}
                     </span>
                   </div>
 
@@ -901,7 +911,7 @@ export function MaterialLibrary({
                       <span className={styles.scopeBadge}>{space ? space.name : t("materials.general")}</span>
                       <span className={styles.listRowChunks}>
                         {doc.pageCount > 0 ? `${t("materials.pageCount", { count: doc.pageCount })} · ` : ""}
-                        {t("materials.chunks", { count: doc.chunkCount })}
+                        {doc.recognizing ? tx("图片识别中") : t("materials.chunks", { count: doc.chunkCount })}
                       </span>
                     </div>
 

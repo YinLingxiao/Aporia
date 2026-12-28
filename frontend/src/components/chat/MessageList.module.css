@@ -369,28 +369,6 @@
   animation: blink 1s steps(2) infinite;
 }
 
-/* 气泡版式：光标跟在最后一段或最后一个列表项的文字后面（放在列表外会多占一行），新气泡冒出来 */
-.bubbles.streaming > div > :last-child::after {
-  content: none;
-}
-
-.bubbles.streaming > div > :last-child > p:last-child::after,
-.bubbles.streaming > div > :last-child > :is(ul, ol):last-child > li:last-child:not(:has(> p, > ul, > ol))::after {
-  content: "";
-  display: inline-block;
-  width: 2px;
-  height: 1.05em;
-  margin-left: 3px;
-  vertical-align: -0.18em;
-  border-radius: 1px;
-  background: var(--accent);
-  animation: blink 1s steps(2) infinite;
-}
-
-.bubbles.streaming > div > * {
-  animation: rise-in var(--t-ui) var(--ease-out) backwards;
-}
-
 .bubbleList {
   --bubble-max: min(80%, var(--chat-bubble-w, 580px));
   --font-read: var(--font-sans);

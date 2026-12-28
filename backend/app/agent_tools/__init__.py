@@ -6,11 +6,13 @@ from pathlib import Path
 from typing import get_args
 
 from app.agent_tools import agenda as agenda_tools
+from app.agent_tools import schedules as schedule_tools
 from app.agent_tools import bash as bash_tool
 from app.agent_tools import cheatsheet_tool
 from app.agent_tools import documents as document_tools
 from app.agent_tools import files
 from app.agent_tools import material_search
+from app.agent_tools import pages as page_tools
 from app.agent_tools import run_code
 from app.agent_tools import skill_manage
 from app.agent_tools import study as study_tools
@@ -264,7 +266,9 @@ NEEDS_APPROVAL = {"write", "edit", "bash"}
 
 DEFINITIONS += agenda_tools.DEFINITIONS
 DEFINITIONS += document_tools.DEFINITIONS
+DEFINITIONS += page_tools.DEFINITIONS
 DEFINITIONS += study_tools.DEFINITIONS
+DEFINITIONS += schedule_tools.DEFINITIONS
 DEFINITIONS.append(task_list.DEFINITION)
 
 
@@ -447,9 +451,10 @@ async def run(name: str, arguments: dict, ctx) -> str:
                 raise ToolError("只有学习空间主线可以写入本空间的 Memory.md。")
             text = json.dumps(await ctx.space_memory(arguments), ensure_ascii=False)
         elif name == problem_search.WEB_FETCH_TOOL_NAME:
-            research = getattr(ctx, "research", False)
+            if not web_search.may_open(arguments.get("url"), ctx):
+                raise ToolError("只能打开 web_search 搜到的、或对方发来的链接。先搜索，再从结果里选。")
             return await problem_search.run_web_fetch(
-                arguments, fetcher=getattr(ctx, "web_fetcher", None) if research else None, research=research,
+                arguments, fetcher=getattr(ctx, "web_fetcher", None), research=getattr(ctx, "research", False),
                 search_settings=getattr(ctx, "search_settings", None),
             )
         elif name == problem_search.TOOL_NAME:
@@ -470,9 +475,16 @@ async def run(name: str, arguments: dict, ctx) -> str:
         elif name == web_search.TOOL_NAME:
             text = await web_search.run(arguments, ctx)
         elif name in document_tools.NAMES:
+            if name == "read_document":
+                await document_tools.wait_for_pictures(arguments, ctx)
             text = await asyncio.to_thread(document_tools.run, name, arguments, ctx)
+        elif name in page_tools.NAMES:
+            # 自己按行分段，不再截断
+            return await asyncio.to_thread(page_tools.run, name, arguments, ctx)
         elif name in agenda_tools.NAMES:
             text = await asyncio.to_thread(agenda_tools.run, name, arguments, ctx)
+        elif name in schedule_tools.NAMES:
+            text = await asyncio.to_thread(schedule_tools.run, name, arguments, ctx)
         elif name in study_tools.NAMES:
             # learning_overview handles its own JSON-preserving truncation.
             return await asyncio.to_thread(study_tools.run, name, arguments, ctx)

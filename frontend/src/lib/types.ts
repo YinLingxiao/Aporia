@@ -28,6 +28,8 @@ export interface CourseMaterial {
   pageCount: number; chunkCount: number; createdAt: string;
   /** 原始文件字节数：预览面板用它在拉取整份文件前判断要不要降级成「下载查看」 */
   sizeBytes: number;
+  /** 文字已经能用，图片还在后台识别 */
+  recognizing?: boolean;
   /** null：未归入任何 Subject */
   subjectId?: string | null;
   /** null / 缺省：所在空间或通用资料库的根目录 */

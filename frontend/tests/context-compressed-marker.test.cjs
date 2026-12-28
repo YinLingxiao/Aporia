@@ -20,6 +20,7 @@ function load(file, resolve) {
 const wakeEvents = load("lib/chat/wakeEvents.ts", require);
 const { MessageList } = load("components/chat/MessageList.tsx", (name) => {
   if (name === "react/jsx-runtime" || name === "lucide-react") return require(name);
+  if (name === "@/lib/materials/recognition") return { useFileRecognition: () => {} };
   if (name === "react") return {
     ...React,
     useState: (value) => [typeof value === "function" ? value() : value, () => {}],

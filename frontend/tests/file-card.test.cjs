@@ -16,7 +16,7 @@ const attachments = { exports: {} };
 new Function('module', 'exports', 'require', ts.transpileModule(
   fs.readFileSync(path.join(__dirname, '../src/lib/chat/attachments.ts'), 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } },
-).outputText)(attachments, attachments.exports, () => ({}));
+).outputText)(attachments, attachments.exports, (name) => (name === '@/lib/materials/kinds' ? { CODE_EXTENSIONS: ['py'] } : {}));
 const mod = { exports: {} };
 new Function('module', 'exports', 'require', js)(mod, mod.exports, name => {
   if (name.endsWith('.css')) return { default: {} };

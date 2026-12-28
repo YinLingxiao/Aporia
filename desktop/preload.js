@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, webFrame } = require("electron");
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron");
 
 // 主窗口里“打开某个对话”的订阅者；没有订阅者时退回为刷新页面，
 // 由前端从 localStorage 恢复快问浮窗预先写好的活动对话。
@@ -32,6 +32,22 @@ const updater = {
     return () => ipcRenderer.removeListener("updater:state", handler);
   },
 };
+
+// 上传文件在电脑上的原件。页面只能交出用户亲手选的 File 对象，路径在这里取，直接交给主进程，不返回给页面，
+// 也没有接受路径字符串的入口。
+const localFiles = {
+  link: async (file, materialId) => {
+    const target = webUtils.getPathForFile(file); // 截图粘贴、程序生成的文件没有位置，得到空串
+    return target ? ipcRenderer.invoke("local-files:link", target, materialId) : false;
+  },
+  sync: (materialIds) => ipcRenderer.invoke("local-files:sync", materialIds),
+  status: (fileId) => ipcRenderer.invoke("local-files:status", fileId),
+  writeBack: (fileId) => ipcRenderer.invoke("local-files:write-back", fileId),
+  undo: (fileId) => ipcRenderer.invoke("local-files:undo", fileId),
+};
+
+// 页面先把要导出的那一份排好，主进程只负责打印当前窗口和存文件；名字只用作默认文件名
+const savePdf = (name) => ipcRenderer.invoke("pdf:save", String(name));
 
 function dispatchOnPage(type, detail) {
   const init = detail === undefined ? "" : `, { detail: ${JSON.stringify(detail)} }`;
@@ -75,4 +91,6 @@ contextBridge.exposeInMainWorld("knowgap", {
   getDesktopSettings: () => ipcRenderer.invoke("get-desktop-settings"),
   setDesktopSettings: (patch) => ipcRenderer.invoke("set-desktop-settings", patch),
   updater,
+  localFiles,
+  savePdf,
 });

@@ -77,7 +77,7 @@ export const spaceSettingsPhrases: Record<string, string> = {
   "AI 生成的内容可能有误，重要信息请核对。": "AI can make mistakes. Check important information.",
   "思考深度没有保存成功，已改回原来的设置。": "Could not save the thinking depth; it was changed back.",
   "「{name}」超过 10 MB，换一张小一点的图片。": "“{name}” is over 10 MB. Use a smaller image.",
-  "请选择图片（PNG、JPG、WebP）或 PDF、Word（.docx / .doc）、PPT（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown、CSV 文件。": "Choose an image (PNG, JPG, WebP) or a PDF, Word (.docx / .doc), PowerPoint (.pptx / .ppt), Excel (.xlsx / .xls), TXT, Markdown or CSV file.",
+  "请选择图片（PNG、JPG、WebP）或 PDF、Word（.docx / .doc）、PPT（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown、CSV 或代码文件。": "Choose an image (PNG, JPG, WebP) or a PDF, Word (.docx / .doc), PowerPoint (.pptx / .ppt), Excel (.xlsx / .xls), TXT, Markdown, CSV or code file.",
   "思考深度：{label}": "Thinking depth: {label}",
   "颜色 {value}": "Color {value}",
   "1 天后": "in 1 day",

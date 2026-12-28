@@ -76,13 +76,15 @@ interface FileCardProps {
   error?: string;
   /** 读取说明（图片未读、部分页没读、识图转写提醒等），鼠标停在规模信息上时显示，并以标记提示 */
   notes?: string[];
+  /** 文字已经能用，图片还在后台识别 */
+  recognizing?: boolean;
   /** 给出时显示 × 移除按钮（输入框里的待发送附件） */
   onRemove?: () => void;
   /** 给出时整张卡片可点击（消息里的只读卡片） */
   onOpen?: () => void;
 }
 
-export function FileCard({ name, kind, state = "ready", scale, error, notes, onRemove, onOpen }: FileCardProps) {
+export function FileCard({ name, kind, state = "ready", scale, error, notes, recognizing, onRemove, onOpen }: FileCardProps) {
   const resolved = kind ?? kindFromName(name);
   const Icon = state === "error" ? CircleAlert : KIND_ICON[resolved];
   const meta = state === "uploading" ? "正在上传并解析…" : state === "error" ? "" : scale || KIND_LABEL[resolved];
@@ -98,7 +100,12 @@ export function FileCard({ name, kind, state = "ready", scale, error, notes, onR
         ) : (
           <span className={styles.meta} title={notes?.length ? notes.join("\n") : undefined}>
             {meta}
-            {state === "ready" && notes && notes.length > 0 && (
+            {state === "ready" && recognizing && (
+              <span className={styles.recognizing} role="status" title="文字已经能用，图片识别完会自动补上">
+                <Loader2 size={10} className={styles.spin} aria-hidden />图片识别中
+              </span>
+            )}
+            {state === "ready" && !recognizing && notes && notes.length > 0 && (
               <span className={styles.noteDot} aria-label={`读取说明：${notes.join(" ")}`} title={notes.join("\n")} role="note">
                 {noteLabel(notes)}
               </span>

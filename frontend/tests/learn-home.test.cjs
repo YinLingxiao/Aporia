@@ -70,6 +70,7 @@ async function setup(t, { lang = "zh", spaces = subjects, savedView, savedMode, 
   const dependencies = {
     "@/components/LanguageProvider": { useI18n: () => i18n },
     "@/hooks/useSkillWrites": { useSkillWrites: noop },
+    "@/hooks/useSchedules": { useSchedules: () => ({ items: [], refresh: noop, unread: false }) },
     "@/hooks/useChat": {
       useChat: () => {
         const [activeId, set] = React.useState("previous");
@@ -93,6 +94,7 @@ async function setup(t, { lang = "zh", spaces = subjects, savedView, savedMode, 
     "../ui/Toaster": { Toaster: empty, useToasts: () => ({ toasts: [], push: noop, dismiss: noop }) },
     "./widgets/SpaceOutlineCard": { SpaceOutlineMaterialCount: React.createContext(0) },
     "./SubjectPage": { SubjectPage: ({ subject }) => h("section", { "data-subject": subject.id }) },
+    "./Composer": { COMPOSER_ID: "chat-input", Composer: empty, ComposerCovered: React.createContext(false) },
   };
   dependencies["./ConversationSidebar"] = load("components/chat/ConversationSidebar.tsx", dependencies);
   dependencies["../learn/LearnHome"] = load("components/learn/LearnHome.tsx", dependencies);

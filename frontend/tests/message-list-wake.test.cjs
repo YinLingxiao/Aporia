@@ -27,6 +27,7 @@ function loadTs(relativePath, jsx) {
       useLayoutEffect: () => {},
     };
     if (name === 'react/jsx-runtime' || name === 'lucide-react') return require(name);
+    if (name === '@/lib/materials/recognition') return { useFileRecognition: () => {} };
     if (name.endsWith('.module.css')) return { default: new Proxy({}, { get: (_, key) => key }) };
     if (name === '@/lib/cx') return { cx: (...values) => values.filter(Boolean).join(' ') };
     if (name === '@/lib/chat/attachments') return { parseFileMarkers: (text) => ({ files: [], body: text }) };

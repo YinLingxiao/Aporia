@@ -29,7 +29,7 @@ const chatAppDependencies = {
   "../onboarding/coach": { CHEATSHEET_OPENED_EVENT: "test:cheatsheet", OPEN_SPACE_PANEL_EVENT: "test:space-panel" },
   "./AgendaToolCard": { OPEN_AGENDA_EVENT: "test:agenda" },
   "./SubjectPage": { SubjectPage: TestSubjectPage, rememberSpacePanel: noop },
-  "./Composer": { Composer: ({ mode }) => h("output", null, `Answer mode: ${mode ?? "default"}`) },
+  "./Composer": { ComposerCovered: React.createContext(false), Composer: ({ mode }) => h("output", null, `Answer mode: ${mode ?? "default"}`) },
 };
 const appModules = new Set([
   "@/hooks/useChat", "@/hooks/useUploads", "@/components/LanguageProvider", "@/lib/config", "@/lib/cx",

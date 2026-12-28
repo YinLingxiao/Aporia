@@ -9,6 +9,13 @@ import type { CourseMaterial } from "@/lib/types";
 
 export type MaterialKind = CourseMaterial["kind"];
 
+/** 代码和配置文件按纯文本归档，和后端 CODE_EXTENSIONS 一致。 */
+export const CODE_EXTENSIONS = [
+  "py", "java", "c", "h", "cpp", "cc", "hpp", "cs", "go", "rs", "kt", "swift", "php", "rb", "r", "m", "lua",
+  "js", "jsx", "ts", "tsx", "html", "css", "vue", "json", "xml", "yaml", "yml", "toml", "ini", "sql", "sh", "ps1", "bat",
+  "tex", "v", "sv", "vhd", "vhdl", "asm", "s", "log",
+];
+
 /** 扩展名 → 归档类型。这里是上传入口和后端共同接受的格式，不要单独放宽。 */
 const EXTENSION_KINDS: Record<string, MaterialKind> = {
   pdf: "pdf",
@@ -21,6 +28,7 @@ const EXTENSION_KINDS: Record<string, MaterialKind> = {
   ppt: "pptx",
   xlsx: "xlsx",
   xls: "xlsx",
+  ...Object.fromEntries(CODE_EXTENSIONS.map((extension) => [extension, "txt" as const])),
 };
 
 /** 卡片、筛选胶囊和上传提示共用的类型名（直接交给 tx() 翻译）。 */

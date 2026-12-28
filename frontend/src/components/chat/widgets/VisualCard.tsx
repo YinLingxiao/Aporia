@@ -10,9 +10,10 @@ import { WidgetStream } from "./WidgetStream";
 import styles from "./VisualCard.module.css";
 
 function pushTheme(frame: HTMLIFrameElement | null) {
-  frame?.contentWindow?.postMessage({
+  if (!frame) return;
+  frame.contentWindow?.postMessage({
     type: VISUAL_MSG.theme,
-    vars: readThemeVars(),
+    vars: readThemeVars(frame.closest<HTMLElement>("[data-paper]") ?? undefined),
     motionReduced: document.documentElement.dataset.motion === "reduced",
   }, "*");
 }
@@ -23,6 +24,7 @@ export function VisualCard({ rawCode }: { rawCode: string }) {
   const live = useContext(WidgetLiveContext);
   const conversationId = useWidgetScope();
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const cardRef = useRef<HTMLElement>(null);
   const [height, setHeight] = useState(160);
   const [measured, setMeasured] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -34,7 +36,8 @@ export function VisualCard({ rawCode }: { rawCode: string }) {
   // 只在原文变化时重建文档；之后的主题变化走 postMessage。
   const srcdoc = useMemo(() => (mounted && !live ? buildVisualSrcdoc(
     rawCode,
-    readThemeVars(),
+    // 导出 PDF 的那份页面始终是浅色，跟着它走而不是跟着应用
+    readThemeVars(cardRef.current?.closest<HTMLElement>("[data-paper]") ?? undefined),
     document.documentElement.dataset.motion === "reduced",
   ) : ""), [rawCode, live, mounted]);
 
@@ -92,7 +95,7 @@ export function VisualCard({ rawCode }: { rawCode: string }) {
         <pre>{rawCode}</pre>
       </details>
   ) : (
-    <section className={styles.visualCard} aria-label={tx("交互图示")}>
+    <section ref={cardRef} className={styles.visualCard} aria-label={tx("交互图示")}>
       <div className={styles.kindRow} data-widget-block="">
         <span className={styles.kindIcon} aria-hidden><Shapes size={13} /></span>
         <span>{tx("交互图示")}</span>
@@ -121,6 +124,7 @@ export function VisualCard({ rawCode }: { rawCode: string }) {
           style={{ height }}
           onLoad={() => pushTheme(iframeRef.current)}
           data-widget-block=""
+          data-measured={measured || undefined}
         />
       )}
     </section>

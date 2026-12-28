@@ -4,14 +4,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/components/LanguageProvider";
 import { ApiError, toApiError } from "@/lib/api/errors";
 import { chatApi } from "@/lib/chat/api";
-import { parseFileMarkers } from "@/lib/chat/attachments";
+import { parseFileMarkers, withFreshFiles } from "@/lib/chat/attachments";
 import { PLAN_EVENT, type PlanEventDetail } from "@/lib/chat/plan";
+import { PAGE_CHANGED_EVENT } from "@/lib/chat/pages";
 import { toQuote } from "@/lib/chat/quote";
 import type { ChatMode } from "@/lib/chat/modes";
 import type {
   ChatMessage, ContextSummary, Conversation, ConversationSummary, LateSkillWrite, LearnerMemory, LearnerMemoryStatus, SpaceInput, SpaceMaterialDisposition, StreamEvent, StudySuggestion, Subject,
 } from "@/lib/chat/types";
 import { MEMORY_CHANGED_EVENT } from "@/components/chat/widgets/memoryContext";
+import { SCHEDULES_CHANGED_EVENT, SCHEDULE_TOOLS } from "@/lib/chat/schedules";
 import { splitDraftImages } from "@/components/chat/widgets/visionData";
 import { MODELS_CHANGED_EVENT } from "@/lib/api/model-library";
 import { API_BASE_URL } from "@/lib/config";
@@ -525,6 +527,15 @@ export function useChat(notify: Notify, userId: string) {
           patchMessages(id, (messages) => messages.map((m) => (m.id === assistantId && !m.files?.some((item) => item.id === event.file.id)
             ? { ...m, files: [...(m.files ?? []), event.file] } : m)));
           break;
+        case "page":
+          // 同一页在一条回复里可能改好几次：换成最新的一份
+          patchMessages(id, (messages) => messages.map((m) => (m.id === assistantId
+            ? { ...m, pages: [...(m.pages ?? []).filter((item) => item.id !== event.page.id), event.page] } : m)));
+          window.dispatchEvent(new CustomEvent(PAGE_CHANGED_EVENT, { detail: { id: event.page.id } }));
+          break;
+        case "tool_writing":
+          patchMessages(id, (messages) => messages.map((m) => (m.id === assistantId ? { ...m, writingTool: event.name } : m)));
+          break;
         case "reasoning":
           pendingReasoning += event.text;
           scheduleFlush();
@@ -597,8 +608,9 @@ export function useChat(notify: Notify, userId: string) {
               ok: event.type === "tool_end" ? event.ok : current?.ok ?? true,
             };
             const toolCalls = current ? m.toolCalls.map((call) => (call.id === event.id ? next : call)) : [...m.toolCalls, next];
-            return { ...m, pendingApproval: null, toolCalls };
+            return { ...m, pendingApproval: null, writingTool: null, toolCalls };
           }));
+          if (event.type === "tool_end" && SCHEDULE_TOOLS.has(event.name)) window.dispatchEvent(new Event(SCHEDULES_CHANGED_EVENT));
           break;
         case "tasks":
           patchMessages(id, (messages) => messages.map((m) => (m.id === assistantId ? { ...m, taskList: event.taskList } : m)));
@@ -621,7 +633,7 @@ export function useChat(notify: Notify, userId: string) {
   }, [endStream, loadConversation, loadMemories, loadSubjects, notify, patchMessages, refreshList, setPhase, t, upsertSummary]);
 
   const sendTo = useCallback(async (
-    id: string, text: string, afterStop = false, sendMode: ChatMode | null = null, quote = "",
+    id: string, text: string, afterStop = false, sendMode: ChatMode | null = null, quote = "", pageId?: string,
   ) => {
     const trimmed = text.trim();
     if (!trimmed) return false;
@@ -648,12 +660,14 @@ export function useChat(notify: Notify, userId: string) {
     try {
       const running = streamsRef.current[id]?.phase;
       if (!afterStop && ((running && running !== "analyzing") || threadsRef.current[id]?.messages.some((m) => m.status === "streaming"))) {
-        await chatApi.enqueue(id, content, requestId, sendMode ?? undefined);
+        await chatApi.enqueue(id, content, requestId, sendMode ?? undefined, pageId);
         acknowledge();
         return true;
       }
+      const send: Parameters<typeof runStream>[1] = (onEvent, signal) =>
+        chatApi.sendMessage(id, content, requestId, onEvent, signal, sendMode ?? undefined, pageId);
       // Release the sending lock once the receipt arrives, so another prompt can be queued.
-      await runStream(id, (onEvent, signal) => chatApi.sendMessage(id, content, requestId, onEvent, signal, sendMode ?? undefined), () => {
+      await runStream(id, withFreshFiles(content, threadsRef.current[id]?.messages, send), () => {
         acknowledge(); sending.current.delete(id);
       });
       return true;
@@ -661,7 +675,7 @@ export function useChat(notify: Notify, userId: string) {
       const apiError = toApiError(error);
       if (apiError.kind === "conflict" && !apiError.message.includes("已停止")) {
         try {
-          await chatApi.enqueue(id, content, requestId, sendMode ?? undefined);
+          await chatApi.enqueue(id, content, requestId, sendMode ?? undefined, pageId);
           acknowledge();
           return true;
         } catch (queueError) {
@@ -762,7 +776,7 @@ export function useChat(notify: Notify, userId: string) {
 
   const regenerate = useCallback(async (id: string) => {
     try {
-      await runStream(id, (onEvent, signal) => chatApi.regenerate(id, onEvent, signal));
+      await runStream(id, withFreshFiles("", threadsRef.current[id]?.messages, (onEvent, signal) => chatApi.regenerate(id, onEvent, signal)));
     } catch (error) {
       const apiError = toApiError(error);
       notify({ tone: "error", title: t("toast.regenerateFailed"), description: errorText(apiError, t, lang) });
@@ -793,11 +807,11 @@ export function useChat(notify: Notify, userId: string) {
     }
   }, [endStream, lang, loadConversation, notify, t]);
 
-  const reviseTo = useCallback(async (id: string, text: string, sendMode: ChatMode | null = null) => {
+  const reviseTo = useCallback(async (id: string, text: string, sendMode: ChatMode | null = null, pageId?: string) => {
     const quote = quotes[id] ?? "";
     if (!text.trim() || (quote && !splitDraftImages(parseFileMarkers(text).body).text.trim())) return false;
     if (!await stop(id)) return false;
-    return sendTo(id, text, true, sendMode, quote);
+    return sendTo(id, text, true, sendMode, quote, pageId);
   }, [quotes, sendTo, stop]);
 
   const startExerciseOn = useCallback(async (id: string | null, problemId: string) => {

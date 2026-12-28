@@ -67,6 +67,14 @@
   transition: background-color var(--t-hover) var(--ease-out), color var(--t-hover) var(--ease-out);
 }
 
+.unread {
+  width: 6px;
+  height: 6px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 .segment:hover {
   color: var(--text);
 }

@@ -149,8 +149,9 @@ const KIT_RULES = [
 export const KIT_CLASSES: readonly string[] = [...new Set(KIT_RULES.join("").match(/\.kg-[a-z]+/g) ?? [])].sort();
 
 const BASE_STYLE =
-  // html 不出滚动条：滚动条会改宽度，和高度自适应互相触发
-  "<style>html,body{margin:0;background:transparent;color:var(--text);font-family:var(--font-sans);line-height:1.6}html{overflow:hidden;font-size:var(--text-read,15px);--font-sans:system-ui,sans-serif;--font-mono:monospace;--font-read:var(--font-sans)}body{font-size:0.933333rem}*{box-sizing:border-box}"
+  // html 不出滚动条：滚动条会改宽度，和高度自适应互相触发。
+  // 底色在打印时也要保留（外层的设置传不进 iframe）：箭头的线就是用底色画的
+  "<style>html,body{margin:0;background:transparent;color:var(--text);font-family:var(--font-sans);line-height:1.6}html{overflow:hidden;print-color-adjust:exact;font-size:var(--text-read,15px);--font-sans:system-ui,sans-serif;--font-mono:monospace;--font-read:var(--font-sans)}body{font-size:0.933333rem}*{box-sizing:border-box}"
   + KIT_RULES.join("") + "</style>";
 
 function hostRoot(): HTMLElement | undefined {

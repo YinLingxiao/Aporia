@@ -12,12 +12,14 @@ import { chatApi } from "@/lib/chat/api";
 import { materialToFile, parseFileMarkers } from "@/lib/chat/attachments";
 import { splitLeadingQuote } from "@/lib/chat/quote";
 import { createMaterialClient } from "@/lib/api/material-client";
+import { useFileRecognition } from "@/lib/materials/recognition";
 import type { ChatMessage, ContextSummary, CustomSkill, ExecutionStatus, LearnerMemory, MemoryWriteItem, SkillWriteItem, StudySuggestion } from "@/lib/chat/types";
 import { clearMemoryWrites, readMemoryWrites, rememberRevokedMemoryWrite, storeMemoryWrites, withoutRevokedMemoryWrites } from "@/lib/chat/memoryWrites";
 import { isHiddenSystemMessage } from "@/lib/chat/wakeEvents";
 import { cx } from "@/lib/cx";
 import { useI18n } from "@/components/LanguageProvider";
 import { localeOf, type Language, type MessageKey } from "@/lib/i18n";
+import { usePacedBubbles } from "@/hooks/usePacedBubbles";
 import { useSmoothText } from "@/hooks/useSmoothText";
 import { fastForwardWidgets } from "@/lib/chat/smoothWidgets";
 import type { Problem, SourceReference } from "@/lib/types";
@@ -26,6 +28,8 @@ import previewStyles from "../MaterialPreviewPanel.module.css";
 import { FileCard, openFileLibrary, recalledFile, rememberFile, scaleOf } from "./FileCard";
 import { SELECTABLE_ATTR, SelectionToolbar } from "./SelectionToolbar";
 import { GeneratedFiles } from "./GeneratedFiles";
+import { PageCards } from "../pages/PageCards";
+import { PAGE_TOOL_RUNNING, PAGE_TOOLS } from "@/lib/chat/pages";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { TaskList } from "./TaskList";
 import { WorkingIndicator } from "./WorkingIndicator";
@@ -33,7 +37,10 @@ import { ThreadProposals } from "./ThreadProposals";
 import { VisionMarkedText } from "./widgets/ImageMarker";
 import type { PlanChange } from "@/lib/chat/plan";
 import { AGENDA_TOOLS } from "./AgendaToolCard";
+import { ScheduleToolCard } from "../schedules/ScheduleToolCard";
+import { SCHEDULE_TOOLS } from "@/lib/chat/schedules";
 import { WEB_SEARCH_TOOL } from "./WebSearchCard";
+import { WEB_FETCH_TOOL, WebSources } from "./WebSources";
 import { CHEATSHEET_TOOL, RUN_CODE_TOOL, ToolResultWidget, hasToolResultWidget, isToolResultWidgetType } from "./ToolResultCards";
 import { ReviewProposalCard } from "./ReviewProposalCard";
 import { RouteDraftCard } from "./RouteDraftCard";
@@ -43,6 +50,7 @@ import { MessageNav } from "./MessageNav";
 import { navTurns } from "@/lib/chat/messageNav";
 import { MEMORY_CHANGED_EVENT, MemoriesByIdContext } from "./widgets/memoryContext";
 import { WidgetScopeContext } from "./widgets/widgetEvents";
+import bubbleStyles from "./Bubbles.module.css";
 import styles from "./MessageList.module.css";
 import { scrollBehavior } from "@/lib/motion";
 
@@ -61,6 +69,7 @@ const TOOL_LABELS: Record<string, string> = {
   [CHEATSHEET_TOOL]: "生成一页纸",
   session_search: "检索历史会话",
   web_search: "联网搜索",
+  web_fetch: "阅读网页",
   memory: "更新长期笔记",
   space_memory: "整理 Memory.md",
   agenda_list: "查看日程",
@@ -76,6 +85,8 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 const ASSISTANT_HIDDEN_TOOLS = new Set(["learning_overview", "suggest_study"]);
+/** 助理像聊天：搜索过程不展开成卡片，参考过的网页收在回复下面 */
+const ASSISTANT_WEB_TOOLS = new Set([WEB_SEARCH_TOOL, WEB_FETCH_TOOL]);
 
 function onlyInferredChanges(changes: ChatMessage["memoryChanges"]): boolean {
   return changes.length > 0 && changes.every((change) =>
@@ -338,9 +349,8 @@ const PIN_KEY_PREFIX = "knowgap.pins.v1.";
 const SAVE_TO_PAGE_EVENT = "knowgap:save-to-page";
 
 /** 流式回复先过一道平滑显示，再交给 Markdown 渲染 */
-function SmoothMarkdown({ text, bubbles, live, paused, sources, onOpenCitation }: {
+function SmoothMarkdown({ text, live, paused, sources, onOpenCitation }: {
   text: string;
-  bubbles: boolean;
   live: boolean;
   paused: boolean;
   sources?: readonly SourceReference[];
@@ -351,7 +361,38 @@ function SmoothMarkdown({ text, bubbles, live, paused, sources, onOpenCitation }
   // 平滑显示已追平时无需再扫描，与 fastForwardWidgets 的早退条件一致
   const display = paused || shown === text ? shown : fastForwardWidgets(shown, text);
   // 选区冻结时保留当前可见内容，解除选区后再显示定稿。
-  return <Markdown text={display} bubbles={bubbles} live={live || shown !== text} sources={sources} onOpenCitation={onOpenCitation} />;
+  return <Markdown text={display} live={live || shown !== text} sources={sources} onOpenCitation={onOpenCitation} />;
+}
+
+/** 「正在输入」：三个点，读屏时不反复念 */
+function TypingDots() {
+  return <div className={bubbleStyles.typing} aria-hidden><i /><i /><i /></div>;
+}
+
+/** 助理的回复：写完一条发一条，不逐字蹦 */
+function BubbleReply({ text, live, fresh, rush, paused, waiting, sources, onOpenCitation, onSettled }: {
+  text: string;
+  live: boolean;
+  fresh: boolean;
+  rush: boolean;
+  paused: boolean;
+  /** 下面另有一行说正在忙什么，就不再显示三个点 */
+  waiting: boolean;
+  sources?: readonly SourceReference[];
+  onOpenCitation?: OpenCitation;
+  onSettled: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const stack = useCallback(() => box.current?.firstElementChild, []);
+  const [held, setHeld] = useState(text);
+  if (!paused && held !== text) setHeld(text);
+  const { limit, typing } = usePacedBubbles({ stack, text: held, live, fresh, rush, paused, onSettled });
+  return (
+    <div ref={box} className={cx(bubbleStyles.reply, limit !== Infinity && bubbleStyles.pacing)}>
+      <Markdown text={held} bubbles bubbleLimit={limit} live={live} sources={sources} onOpenCitation={onOpenCitation} />
+      {typing && !waiting && <TypingDots />}
+    </div>
+  );
 }
 
 function isLongText(text: string): boolean {
@@ -548,9 +589,10 @@ export function MessageList({
   const compressionMarker = contextSummary && <ContextCompressedMarker key="context-compressed" summary={contextSummary.summary} />;
   const [fileNavigationError, setFileNavigationError] = useState("");
   const [, refreshFileMetadata] = useState(0);
-  const missingFileIds = [...new Set(messages.filter((message) => message.role === "user")
-    .flatMap((message) => parseFileMarkers(message.content).files.map((file) => file.id)))]
-    .filter((id) => !recalledFile(id)).join(",");
+  const sharedFileIds = [...new Set(messages.filter((message) => message.role === "user")
+    .flatMap((message) => parseFileMarkers(message.content).files.map((file) => file.id)))];
+  const missingFileIds = sharedFileIds.filter((id) => !recalledFile(id)).join(",");
+  useFileRecognition(sharedFileIds);
   useEffect(() => {
     if (!missingFileIds) return;
     let cancelled = false;
@@ -584,6 +626,7 @@ export function MessageList({
   const following = useRef(true);
   const [readingSelection, setReadingSelection] = useState(false);
   const [showJump, setShowJump] = useState(false);
+  const [settledIds, setSettledIds] = useState<ReadonlySet<string>>(new Set());
   const [foldOverride, setFoldOverride] = useState<Record<string, boolean>>({});
   const [savedId, setSavedId] = useState<string | null>(null);
   const [pinState, setPinState] = useState(() => ({ conversationId, ids: readPins(conversationId) }));
@@ -757,7 +800,14 @@ export function MessageList({
               );
             }
             if (message.role === "user") {
-              if (isHiddenSystemMessage(message, eventIds)) return null;  // 隐藏事件：学习者看不到这条消息
+              if (isHiddenSystemMessage(message, eventIds)) {  // 隐藏事件：学习者看不到这条消息
+                // 定时任务开口了就标一下是哪个任务，免得像凭空冒出来的
+                const spoke = message.systemEvent?.title
+                  && messages.some((item) => item.replyTo === message.id && item.content !== "");
+                return spoke
+                  ? <p key={message.id} className={styles.timeMark}>{tx("定时任务")} · {message.systemEvent!.title}</p>
+                  : null;
+              }
               const { files, body } = parseFileMarkers(message.content);
               const quoted = body.startsWith(">") ? splitLeadingQuote(body) : null;
               const text = quoted?.body ?? body;
@@ -785,7 +835,7 @@ export function MessageList({
                     {files.map((file) => {
                       const attachment = recalledFile(file.id);
                       return <FileCard key={file.id} name={attachment?.name ?? file.name} kind={attachment?.kind}
-                        scale={attachment ? scaleOf(attachment) : undefined} notes={attachment?.notes} onOpen={() => {
+                        scale={attachment ? scaleOf(attachment) : undefined} notes={attachment?.notes} recognizing={attachment?.recognizing} onOpen={() => {
                           const home = attachment ? attachment.subjectId : conversationSubjectId;
                           if (onOpenFile) { onOpenFile(file.id, home); return; }
                           if (phase === "connecting" || phase === "streaming") {
@@ -886,21 +936,30 @@ export function MessageList({
             if (isHiddenSystemMessage(message, eventIds)) return null;
             const streaming = message.status === "streaming";
             const isLast = message === last && message.replyTo === lastUser?.id;
+            const fresh = rows.current!.fresh.has(message.id);
+            // 助理的话还没一条条发完：回复下面的卡片、来源和按钮等说完再出现
+            const settling = bubbles && fresh && message === last && message.status === "complete"
+              && message.content !== "" && !settledIds.has(message.id);
+            const writing = streaming || settling;
             // 计划属于整段对话，由输入框上方的计划条展示；这里只在发生变化的回复里留一行时间线标记
             const planMarks = planMarksOf(message.planChanges);
             // 输出无法解析时沿用下方的通用工具清单。
-            const widgetCalls = message.toolCalls.filter((call) => isToolResultWidgetType(call.name));
+            const quietWeb = (name: string) => Boolean(bubbles) && ASSISTANT_WEB_TOOLS.has(name);
+            const widgetCalls = message.toolCalls.filter((call) => isToolResultWidgetType(call.name) && !quietWeb(call.name));
             const activeWidgets = widgetCalls.filter((call) => hasToolResultWidget(call, streaming, conversationSubjectId));
             const visibleTools = message.toolCalls.filter((call) => ![
               "dispatch_thread", "propose_threads", "report_progress", "exercise_reference", "plan_steps", "update_plan", "task_list",
               "propose_review",
-            ].includes(call.name) && !ASSISTANT_HIDDEN_TOOLS.has(call.name) && !AGENDA_TOOLS.has(call.name) && !activeWidgets.includes(call));
+            ].includes(call.name) && !PAGE_TOOLS.has(call.name) && !ASSISTANT_HIDDEN_TOOLS.has(call.name) && !quietWeb(call.name) && !AGENDA_TOOLS.has(call.name) && !SCHEDULE_TOOLS.has(call.name) && !activeWidgets.includes(call));
             const runningAssistantTool = streaming
-              ? message.toolCalls.find((call) => !call.output && ASSISTANT_HIDDEN_TOOLS.has(call.name))
+              ? message.toolCalls.find((call) => !call.output && (ASSISTANT_HIDDEN_TOOLS.has(call.name) || quietWeb(call.name)))
               : undefined;
             const runningTool = streaming ? message.toolCalls.find((call) => !call.output && (
               visibleTools.includes(call) || call.name === RUN_CODE_TOOL || call.name === CHEATSHEET_TOOL
             )) : undefined;
+            // 写一页要等上一阵：不管前面有没有说过话，都让人知道正在写
+            const longTool = streaming ? message.writingTool
+              ?? message.toolCalls.find((call) => !call.output && PAGE_TOOLS.has(call.name))?.name : undefined;
             const agendaCalls = widgetCalls.filter((call) => AGENDA_TOOLS.has(call.name));
             const webCalls = widgetCalls.filter((call) => call.name === WEB_SEARCH_TOOL);
             const resultCalls = widgetCalls.filter((call) => !agendaCalls.includes(call) && !webCalls.includes(call));
@@ -937,6 +996,9 @@ export function MessageList({
                   <div key={call.id} className={bubbles ? styles.bubbleTool : styles.plain}>
                     <ToolResultWidget call={call} live={streaming} subjectId={conversationSubjectId} />
                   </div>
+                ))}
+                {message.toolCalls.filter((call) => SCHEDULE_TOOLS.has(call.name)).map((call) => (
+                  <div key={call.id} className={styles.bubbleCard}><ScheduleToolCard call={call} /></div>
                 ))}
                 {message.reviewProposal && (
                   <ReviewProposalCard
@@ -991,24 +1053,38 @@ export function MessageList({
                     </div>
                   </div>
                 )}
-                {message.reasoning && (
+                {/* 助理像聊天，不展示思考过程 */}
+                {message.reasoning && !bubbles && (
                   <ReasoningBlock text={message.reasoning} streaming={streaming} answering={message.content !== ""} />
                 )}
                 {message.content ? (
                   <div className={bubbles ? styles.bubbleBlock : undefined}>
                     <div
-                      className={cx(streaming && styles.streaming, bubbles && styles.bubbles, fold.folded && styles.folded)}
+                      className={cx(streaming && !bubbles && styles.streaming, fold.folded && styles.folded)}
                       {...{ [SELECTABLE_ATTR]: "" }}
                       {...(finished && !bubbles && message.content.length >= 80 ? { "data-coachmark": "select" } : {})}
                     >
-                      <SmoothMarkdown
-                        text={message.content}
-                        bubbles={bubbles}
-                        live={streaming}
-                        paused={readingSelection}
-                        sources={message.sources}
-                        onOpenCitation={onOpenCitation}
-                      />
+                      {bubbles ? (
+                        <BubbleReply
+                          text={message.content}
+                          live={streaming}
+                          fresh={fresh}
+                          rush={message !== last || (!streaming && message.status !== "complete")}
+                          paused={readingSelection}
+                          waiting={Boolean(longTool)}
+                          sources={message.sources}
+                          onOpenCitation={onOpenCitation}
+                          onSettled={() => setSettledIds((ids) => (ids.has(message.id) ? ids : new Set(ids).add(message.id)))}
+                        />
+                      ) : (
+                        <SmoothMarkdown
+                          text={message.content}
+                          live={streaming}
+                          paused={readingSelection}
+                          sources={message.sources}
+                          onOpenCitation={onOpenCitation}
+                        />
+                      )}
                     </div>
                     {fold.long && (
                       <button
@@ -1020,7 +1096,7 @@ export function MessageList({
                         {fold.folded ? t("messages.expand") : t("messages.collapse")}
                       </button>
                     )}
-                    {bubbles && !streaming && message.status !== "failed" && (
+                    {bubbles && !writing && message.status !== "failed" && (
                       <div className={cx(styles.bubbleIcons, styles.bubbleActions)} role="group" aria-label={t("messages.messageActions")}>
                         <CopyButton text={message.content} className={styles.action} />
                         <button
@@ -1048,18 +1124,29 @@ export function MessageList({
                       </div>
                     )}
                   </div>
-                ) : streaming && !message.reasoning ? (
+                ) : longTool ? null : streaming && bubbles && !runningAssistantTool && !runningTool ? (
+                  <TypingDots />
+                ) : (streaming && !message.reasoning) || (streaming && bubbles) ? (
                   <div className={bubbles ? styles.typing : styles.plain}>
                     <WorkingIndicator label={runningAssistantTool
-                      ? tx("正在查看学情")
+                      ? tx(quietWeb(runningAssistantTool.name) ? "正在查网页" : "正在查看学情")
                       : runningTool
                         ? t("messages.thinkingTool", { name: tx(TOOL_LABELS[runningTool.name] ?? runningTool.name) })
                         : t("messages.thinking")} />
                   </div>
                 ) : null}
 
+                {longTool && (
+                  <div className={bubbles ? styles.typing : styles.plain}>
+                    <WorkingIndicator label={PAGE_TOOL_RUNNING[longTool] ? tx(PAGE_TOOL_RUNNING[longTool])
+                      : t("messages.thinkingTool", { name: tx(TOOL_LABELS[longTool] ?? longTool) })} />
+                  </div>
+                )}
+
+                {bubbles && !writing && message.content !== "" && <WebSources calls={message.toolCalls} />}
+
                 {/* 放在正文之后：先看到结论再看卡片，回复完成时也不会把正文往下顶 */}
-                {!streaming && message.studySuggestions?.length > 0 && (
+                {!writing && message.studySuggestions?.length > 0 && (
                   <div key={`${conversationId}:${message.id}`} className={bubbles ? styles.bubbleCard : styles.plain}>
                     <StudySuggestionsCard
                       conversationId={conversationId}
@@ -1072,7 +1159,8 @@ export function MessageList({
                   </div>
                 )}
 
-                {message.files && message.files.length > 0 && <GeneratedFiles files={message.files} />}
+                {!settling && message.files && message.files.length > 0 && <GeneratedFiles files={message.files} />}
+                {!settling && message.pages && message.pages.length > 0 && <PageCards pages={message.pages} />}
 
                 {message.threadProposals && message.threadProposals.length > 0 && (
                   <ThreadProposals
@@ -1146,7 +1234,7 @@ export function MessageList({
                   </div>
                 )}
 
-                {message.sources.length > 0 && (
+                {!settling && message.sources.length > 0 && (
                   <ul className={styles.sources}>
                     {message.sources.map((source) => {
                       const content = (
@@ -1180,17 +1268,17 @@ export function MessageList({
                   </ul>
                 )}
 
-                <MemoryWriteNote
+                {!settling && <MemoryWriteNote
                   conversationId={message.conversationId}
                   messageId={message.id}
                   items={message.memoryWrites}
-                />
-                {!streaming && message.usedSkills && message.usedSkills.length > 0 && <UsedSkillsNote skills={message.usedSkills} />}
-                {!streaming && message.skillWrites?.map((item) => (
+                />}
+                {!writing && message.usedSkills && message.usedSkills.length > 0 && <UsedSkillsNote skills={message.usedSkills} />}
+                {!writing && message.skillWrites?.map((item) => (
                   <SkillWriteNote key={item.id} messageId={message.id} item={item} />
                 ))}
 
-                {!streaming && (
+                {!writing && (
                   <div className={cx(styles.assistantMeta, styles.metaBar)}>
                     {used.length > 0 && (
                       <button className={cx(styles.note, styles.memoryNote)} onClick={() => onOpenMemories(used)}>

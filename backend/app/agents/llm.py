@@ -334,7 +334,7 @@ class ChatCompletionsChat:
             produced = False
             try:
                 async for item in self._stream_once(messages, tools):
-                    produced = True
+                    produced = produced or item[0] != "tool_name"
                     yield item
                 return
             except _TransientStreamError as exc:
@@ -391,6 +391,8 @@ class ChatCompletionsChat:
                     finish = "stop"
                     terminated = False
                     pending: dict[int, dict] = {}
+                    offered = {tool["function"]["name"] for tool in tools or []}
+                    announced: set[int] = set()
                     async for line in response.aiter_lines():
                         line = line.strip()
                         if not line.startswith("data:"):
@@ -437,6 +439,11 @@ class ChatCompletionsChat:
                                     slot["name"] += function["name"]
                                 if isinstance(function.get("arguments"), str):
                                     slot["arguments"] += function["arguments"]
+                                # 参数可能要写很久（比如整页内容）：名字一齐就先说一声在做什么。
+                                # 名字也可能分几段到，对得上这轮给出的工具才算齐
+                                if slot["name"].strip() in offered and index not in announced:
+                                    announced.add(index)
+                                    yield "tool_name", slot["name"].strip()
                             if choice.get("finish_reason"):
                                 finish = choice["finish_reason"]
                                 terminated = True

@@ -30,6 +30,7 @@ from app.memory import history as memory_history
 from app.memory import markdown_io, promotion, space_notes, space_sync
 from app.memory.store import Store, ensure_column, new_id, now
 from app.chat import history as conversation_history
+from app.chat import pages, schedules
 from app.chat.skills import user_skills
 from app.models.schemas import Problem, SourceReference
 from app.services.materials import terms
@@ -147,6 +148,7 @@ def _system_event(raw) -> SystemEvent | None:
         type=raw["type"],
         report_ids=[item for item in raw.get("report_ids") or [] if isinstance(item, str)],
         thread_ids=[item for item in raw.get("thread_ids") or [] if isinstance(item, str)],
+        **{key: raw[key] for key in ("schedule_id", "title", "planned_at") if isinstance(raw.get(key), str)},
     )
 
 
@@ -154,6 +156,11 @@ def is_system_event(meta: dict) -> bool:
     """The one marker that separates a hidden system event from a learner's own message."""
     event = meta.get("system_event") if isinstance(meta, dict) else None
     return isinstance(event, dict) and bool(event.get("type"))
+
+
+def is_scheduled_turn(meta: dict) -> bool:
+    """定时任务到点的那一轮：也是隐藏的系统消息，但按平常的助理对话来答。"""
+    return is_system_event(meta) and meta["system_event"]["type"] == schedules.EVENT_TYPE
 
 
 def is_system_event_row(row: sqlite3.Row) -> bool:
@@ -387,6 +394,8 @@ class ChatStore:
             ensure_onboarding(db)
             ensure_preferences(db)
             ensure_outbox(db)
+            pages.ensure(db)
+            schedules.ensure(db)
             ensure_fts(db)
             migrate_profile_categories(db)
             # A process that died mid-generation leaves "streaming" rows; they can never finish.
@@ -775,6 +784,7 @@ class ChatStore:
             if subject_id is not UNSET:
                 # Memories already learned here keep their scope; the learner edits that separately.
                 db.execute("UPDATE conversations SET subject_id = ? WHERE id = ?", (subject_id, conversation_id))
+                db.execute("UPDATE pages SET subject_id = ? WHERE conversation_id = ?", (subject_id, conversation_id))
             return True
 
     def has_fallback_title(self, conversation_id: str) -> bool:
@@ -977,6 +987,9 @@ class ChatStore:
             """, (subject_id, student_id)).fetchall()
             for source in sources:
                 promotion.refresh_resolution(db, student_id, source["memory_id"], timestamp)
+            if delete_materials is not None:
+                # 页面和资料放在一起，跟着资料走：资料留下时它们变成通用的
+                db.execute("DELETE FROM pages WHERE subject_id = ? AND student_id = ?", (subject_id, student_id))
             db.execute("DELETE FROM subjects WHERE id = ?", (subject_id,))
             if delete_materials is None:
                 # 资料留下来成为通用资料：原空间的文件夹不再存在，资料落到通用库根目录。
@@ -1550,6 +1563,7 @@ class ChatStore:
             truncated=bool(meta.get("truncated")),
             reasoning=str(meta.get("reasoning") or ""),
             files=[item for item in meta.get("files", []) if isinstance(item, dict) and item.get("id")],
+            pages=meta.get("pages", []),
             tool_calls=[ToolCallRecord(**item) for item in meta.get("tool_calls", []) if isinstance(item, dict) and item.get("id") and item.get("name")],
             skill_writes=meta.get("skill_writes", []),
             # Only what the AI learned from this learner, and not a skill it opened in order to change it.
@@ -1649,12 +1663,13 @@ class ChatStore:
             return row["id"], later > 0
 
     def add_user_message(self, conversation_id: str, content: str, client_request_id: str,
-                         *, mode: str | None = None) -> str:
+                         *, mode: str | None = None, page_id: str | None = None) -> str:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             message_id = self._insert(db, conversation_id, role="user", kind="text", content=content,
                                       status="complete", client_request_id=client_request_id,
-                                      meta={"mode": mode} if mode is not None else None)
+                                      # page_id：说这句话时正开着的页面
+                                      meta={key: value for key, value in (("mode", mode), ("page_id", page_id)) if value} or None)
             db.execute(
                 "UPDATE conversations SET title = ?, title_source = 'auto' WHERE id = ? AND title_source = 'pending'",
                 (default_title(content), conversation_id),
@@ -1689,6 +1704,8 @@ class ChatStore:
                 # 旧回复里的题标为作废，题目和作答记录保留
                 db.execute("UPDATE quiz_items SET superseded = 1 WHERE message_id IN "
                            "(SELECT id FROM conversation_messages WHERE id = ? AND reply_to = ?)", (message_id, reply_to))
+                pages.rollback_message(db, message_id)
+                schedules.rollback_message(db, message_id)
                 db.execute("DELETE FROM conversation_messages WHERE id = ? AND reply_to = ?", (message_id, reply_to))
             return self._insert(db, conversation_id, role="assistant", kind="text", content="",
                                 status="streaming", reply_to=reply_to, meta=meta)

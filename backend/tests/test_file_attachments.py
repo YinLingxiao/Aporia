@@ -214,7 +214,8 @@ def test_both_upload_routes_accept_new_formats(tmp_path, name, factory, kind, la
         response = client.post(f'/api/conversations/{cid}/attachments', files={'file': (name, data)})
         assert response.status_code == 201, response.text
         info = response.json()
-        assert set(info) == {'id', 'name', 'kind', 'units', 'unit_label', 'chars', 'outline', 'subject_id', 'notes'}
+        assert set(info) == {'id', 'name', 'kind', 'units', 'unit_label', 'chars', 'outline', 'subject_id', 'notes', 'recognizing'}
+        assert info['recognizing'] is False
         assert info['name'] == name and info['kind'] == kind and info['unit_label'] == label
         assert info['units'] > 0 and info['chars'] > 0 and len(info['outline']) <= 20
         assert info['subject_id'] is None

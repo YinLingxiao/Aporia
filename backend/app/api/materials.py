@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from app.auth.deps import current_student
 from app.models.schemas import SourceReference
@@ -87,7 +88,7 @@ def material_router(library: MaterialStore, subject_exists: Callable[[str, str],
                 raise HTTPException(413, '单份资料不能超过 100 MB。')
             guard = UploadGuard(student_id=student)
             return await unless_disconnected(
-                library, guard, library.add_with_ocr(student, file.filename or '', data, subject_id, guard, folder_id),
+                library, guard, library.add_upload(student, file.filename or '', data, subject_id, guard, folder_id),
                 request.is_disconnected)
         finally:
             if scope is not None:
@@ -139,6 +140,14 @@ def material_router(library: MaterialStore, subject_exists: Callable[[str, str],
             raise HTTPException(404, '资料不存在或已删除。')
         return {'outline': result['outline']}
 
+    @router.get('/{document_id}/info')
+    def material_info(document_id: str, request: Request, student_id: str | None = None):
+        """文件卡片要的信息：规模、读取说明、图片是不是还在识别。"""
+        result = library.attachment(document_id, owner(request, student_id))
+        if result is None:
+            raise HTTPException(404, '资料不存在或已删除。')
+        return result
+
     @router.get('/{document_id}/text')
     def material_text(document_id: str, request: Request, student_id: str | None = None):
         result = library.extracted_text(document_id, owner(request, student_id))
@@ -151,9 +160,30 @@ def material_router(library: MaterialStore, subject_exists: Callable[[str, str],
         result = library.cover(document_id, owner(request, student_id))
         if result is None:
             raise HTTPException(404, '资料不存在或已删除。')
-        # 上传后内容不再变，浏览器记住一天，来回切换资料库时不用重画
-        response.headers['Cache-Control'] = 'private, max-age=86400'
+        # 内容很少变，浏览器先用记住的、同时在后台确认，来回切换资料库时不用等
+        response.headers['Cache-Control'] = 'private, max-age=60, stale-while-revalidate=86400'
         return result
+
+    @router.get('/{document_id}/version')
+    def material_version(document_id: str):
+        """当前内容的指纹：桌面端用它确认电脑上的文件和资料库里的是不是同一份。"""
+        sha256 = library.fingerprint(document_id, current_student())
+        if sha256 is None:
+            raise HTTPException(404, '资料不存在或已删除。')
+        return {'sha256': sha256}
+
+    @router.put('/{document_id}/content', response_model=Material)
+    async def replace_material(document_id: str, request: Request):
+        """电脑上的原文件变了：用新内容替换资料库里的这份。请求体就是文件内容，不接受任何文件路径。"""
+        if int(request.headers.get('content-length') or 0) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, '单份资料不能超过 100 MB。')
+        data = await request.body()
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, '单份资料不能超过 100 MB。')
+        material = await run_in_threadpool(library.replace_content, document_id, current_student(), data)
+        if material is None:
+            raise HTTPException(404, '资料不存在或已删除。')
+        return material
 
     @router.get('/search', response_model=list[SourceReference])
     def search_materials(request: Request, q: Annotated[str, Query(min_length=1, max_length=600)],

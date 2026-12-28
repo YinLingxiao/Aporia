@@ -390,7 +390,7 @@ test('CheatSheet quiz answers default collapsed, expand reliably on print, resto
   assert.deepEqual(details.map((d) => d.open), [false, true, false]);
 
   // 打印样式收紧页边距和间距，字号保持可读（>= 9px）。
-  assert.match(source, /@page \{ size: A4; margin: 7mm 8mm; \}/);
+  assert.match(source, /@page \{ size: A4; margin: 7mm 8mm; background: #fff; \}/);
   const cssText = read('components/chat/CheatSheet.module.css');
   const printBlock = cssText.slice(cssText.indexOf('@media print'));
   assert.match(printBlock, /\.qBody\s*\{[^}]*font-size:\s*9\.5px/);

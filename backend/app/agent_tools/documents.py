@@ -1,14 +1,22 @@
 """create_document / edit_document / read_document：让 AI 直接给学生一份可下载的 Word、PPT、Excel、PDF。"""
 
+import asyncio
+import hashlib
 import json
 import re
+import time
 
 from app.agent_tools.guard import ToolError
 from app.services import office_writers as writers
+from app.services.text_writers import edit_text
 from app.services.file_store import safe_filename, public
 
 MAX_CONTENT = 120_000
 MAX_OPERATIONS = 50
+PICTURE_WAIT_SECONDS = 120
+MAX_CHANGES = 60
+CHANGE_TEXT = 2000
+TEXT_KINDS = {"txt", "md", "csv"}
 KINDS = ("docx", "pptx", "xlsx", "pdf", "md")
 NAMES = {"create_document", "edit_document", "read_document"}
 
@@ -19,8 +27,8 @@ DEFINITIONS = [
             "name": "create_document",
             "description": (
                 "生成一份学生可以直接下载的文件：Word(.docx)、PPT(.pptx)、Excel(.xlsx)、PDF(.pdf) 或 Markdown(.md)。"
-                "学生说「帮我写一份……文档/报告/总结/笔记」「做成 PPT」「整理成表格」「导出成 PDF」时使用，"
-                "不要只把全文贴在聊天里。内容用 Markdown 写：# 一级标题、## 二级标题、- 列表、1. 编号、"
+                "学生点名要某种格式（「做成 PPT」「给我一份 Word」「导出成 PDF」），或要一份交出去的文档、报告时使用；"
+                "自己反复看的提纲、清单、计划和笔记写成页面更合适。不要把全文贴在聊天里。内容用 Markdown 写：# 一级标题、## 二级标题、- 列表、1. 编号、"
                 "| 表格 |、```代码块```、> 引用、**加粗**。"
                 "pptx：每个 `## 页标题` 是一页，页内用 - 列表写要点（每页 3~6 条，短句），`备注：` 开头的段落是演讲者备注，`# 标题` 是整份演示的标题。"
                 "xlsx：每个 `## 工作表名` 后面跟一张 Markdown 表格，第一行是表头；以 = 开头的单元格是公式，如 =SUM(B2:B9)。"
@@ -44,11 +52,15 @@ DEFINITIONS = [
         "function": {
             "name": "edit_document",
             "description": (
-                "在学生上传的文件或你之前生成的文件上做修改，原文件不动，修改后另存为新文件。支持 .docx / .pptx / .xlsx（旧版 .doc/.ppt/.xls 和 PDF 不能原地修改，"
-                "改用 create_document 生成新文件）。file_id 是附件或生成文件的 id。修改前如果不确定原文，先用 read_document 读一遍，find 必须与原文逐字一致。"
+                "在学生上传的文件或你之前生成的文件上做修改，得到一份改好的新文件。支持 .docx / .pptx / .xlsx、文本、Markdown、CSV 和代码文件"
+                "（旧版 .doc/.ppt/.xls 和 PDF 不能原地修改，改用 create_document 生成新文件）。"
+                "学生电脑上的原文件不会自动变：对话里会出现改动卡片，由学生自己下载，或在桌面端点「写回原文件」。不要说已经改好了原文件。"
+                "file_id 是附件或生成文件的 id；接着上一次修改继续改时，用上一次得到的 file_id。"
+                "修改前如果不确定原文，先用 read_document 读一遍，find 必须与原文逐字一致。"
                 "operations 按顺序执行。docx：{op:'replace',find,replace,all?} / {op:'append',markdown} / {op:'insert_after',after,markdown} / {op:'delete',find}（删除包含 find 的段落）。"
                 "pptx：{op:'replace',find,replace} / {op:'append_slides',markdown} / {op:'delete_slide',slide} / {op:'set_notes',slide,text}。"
                 "xlsx：{op:'set_cell',sheet?,cell,value} / {op:'append_rows',sheet?,rows} / {op:'replace',find,replace}。"
+                "文本和代码：{op:'replace',find,replace,all?}（find 要能唯一定位，注意缩进）/ {op:'insert_after',after,text}（插在那一行之后）/ {op:'append',text} / {op:'delete',find}。"
             ),
             "parameters": {
                 "type": "object",
@@ -73,6 +85,7 @@ DEFINITIONS = [
                     "file_id": {"type": "string"},
                     "start": {"type": "integer", "description": "从第几页/张/个表开始，1 起算，默认 1"},
                     "limit": {"type": "integer", "description": "最多读几页，默认 5，最大 20"},
+                    "wait_for_pictures": {"type": "boolean", "description": "刚上传的文件图片还在后台识别时，设为 true 会等识别完再返回；只需要文字时不要设"},
                 },
                 "required": ["file_id"],
                 "additionalProperties": False,
@@ -148,9 +161,10 @@ def edit_document(arguments: dict, ctx) -> str:
     name, kind = record["name"], record["kind"]
     if re.search(r"\.(doc|ppt|xls)$", name, re.I):
         raise ToolError("旧版 Office 文件（.doc / .ppt / .xls）不能原地修改；请用 read_document 读出内容，再用 create_document 生成新文件。")
-    editor = writers.EDITORS.get(kind)
+    editor = edit_text if kind in TEXT_KINDS else writers.EDITORS.get(kind)
     if editor is None:
-        raise ToolError("PDF 和文本文件不能原地修改；请用 read_document 读出内容，再用 create_document 生成修改后的新文件。")
+        raise ToolError("PDF 不能原地修改；请用 read_document 读出内容，再用 create_document 生成修改后的新文件。")
+    operations = [dict(operation) for operation in operations]
     try:
         edited, log = editor(data, operations)
     except writers.DocumentError as exc:
@@ -158,14 +172,61 @@ def edit_document(arguments: dict, ctx) -> str:
     except Exception as exc:
         raise ToolError(f"修改失败：{exc}。文件没有被改动。") from exc
     stem = _EXTENSION.sub("", name)
-    title = str(arguments.get("filename") or "").strip() or f"{stem}（修改版）"
-    saved = files.save_generated(ctx.student_id, ctx.conversation_id, safe_filename(title, kind), kind, edited, source_id=record["id"])
+    # 代码文件的类型记作 txt，扩展名要保留原来的
+    found = _EXTENSION.search(name)
+    extension = found[1].lower() if kind in TEXT_KINDS and found else kind
+    title = str(arguments.get("filename") or "").strip() or f"{re.sub(r'（修改版）$', '', stem)}（修改版）"
+    title = re.sub(rf"\.{re.escape(extension)}$", "", title, flags=re.I)
+    previous = json.loads(record.get("edit_json") or "{}")
+    # 改自学生上传的文件（直接改，或在之前改过的版本上接着改）：记下经过的每个版本，写回时据此判断会不会盖掉别的修改
+    root_id = record["id"] if record["origin"] == "upload" else record.get("root_id")
+    edit = None
+    if root_id:
+        lost = list(dict.fromkeys([*previous.get("lost", []), *(writers.lost_parts(data, edited) if kind == "xlsx" else [])]))
+        edit = {"lineage": [*previous.get("lineage", []), hashlib.sha256(data).hexdigest()],
+                "sha256": hashlib.sha256(edited).hexdigest(), "lost": lost,
+                "changes": [*previous.get("changes", []), *_changes(operations, log)][:MAX_CHANGES],
+                # 卡片上只列得下一部分时，要说清楚一共改了几处
+                "change_count": previous.get("change_count", 0) + len(log)}
+    saved = files.save_generated(ctx.student_id, ctx.conversation_id, safe_filename(title, extension), kind, edited,
+                                 source_id=record["id"], root_id=root_id, edit=edit)
     _emit(ctx, saved)
-    return (f"已另存为「{saved['name']}」，file_id={saved['id']}；原文件没有改动。做了：" + "；".join(log) + "。")
+    done = f"已改好，得到新文件「{saved['name']}」，file_id={saved['id']}。做了：" + "；".join(log) + "。"
+    if edit and edit["lost"]:
+        return (done + f"原表里的{'、'.join(edit['lost'])}没能完整保留，所以不能写回原文件，只能下载后对照使用：要如实告诉学生。")
+    if root_id:
+        done += "学生电脑上的原文件还没有变，对话里已经显示改动卡片，由学生决定下载或写回原文件。"
+    return done + "还要接着改就用这个新的 file_id。"
+
+
+def _changes(operations: list[dict], log: list[str]) -> list[dict]:
+    """改动卡片上的对照：每项操作一条，改前 / 改后各取一小段。"""
+    def short(value) -> str:
+        text = "" if value is None else str(value)
+        return text[:CHANGE_TEXT] + ("…" if len(text) > CHANGE_TEXT else "")
+
+    result = []
+    for operation, label in zip(operations, log):
+        kind = operation.get("op")
+        before = after = ""
+        if kind == "replace":
+            before, after = operation.get("find"), operation.get("replace")
+        elif kind == "delete":
+            before = operation.get("before") or operation.get("find")
+        elif kind == "delete_slide":
+            before = operation.get("before")
+        elif kind in ("set_cell", "set_notes"):
+            before, after = operation.get("before"), operation.get("value") if kind == "set_cell" else operation.get("text")
+        elif kind == "append_rows":
+            after = "\n".join(" | ".join(str(cell) for cell in row) for row in operation.get("rows") or [])
+        else:
+            after = operation.get("markdown") or operation.get("text") or ""
+        result.append({"label": label, "before": short(before), "after": short(after)})
+    return result
 
 
 def read_document(arguments: dict, ctx) -> str:
-    from app.services.materials import ScannedPdfError, extract_document
+    from app.services.materials import PENDING_PICTURES, ScannedPdfError, extract_document, with_recognized
     from app.services.office_readers import Reading
 
     files = _require(ctx)
@@ -180,15 +241,10 @@ def read_document(arguments: dict, ctx) -> str:
         reading = Reading([], [])
     except Exception as exc:
         raise ToolError(f"这个文件读不出文字：{getattr(exc, 'detail', exc)}") from exc
+    reading = with_recognized(reading, recognized, stored_notes)
+    if library is not None and library.recognizing(record["id"], ctx.student_id):
+        reading = Reading(reading.pages, [PENDING_PICTURES + "需要图片里的内容时，把 wait_for_pictures 设为 true 再读一次。"])
     pages = reading.pages
-    if recognized:
-        # 上传时识图模型读出的文字（图片、扫描页）：原件里没有，按页并回，说明也用上传时那份
-        by_number = dict(pages)
-        for number, found in recognized.items():
-            base = by_number.get(number, "")
-            by_number[number] = found if found in base else (base + "\n\n" + found if base.strip() else found)
-        pages = sorted(by_number.items())
-        reading = Reading(pages, stored_notes or reading.notes)
     start = max(1, int(arguments.get("start") or 1))
     limit = min(max(1, int(arguments.get("limit") or 5)), 20)
     chunk = pages[start - 1:start - 1 + limit]
@@ -199,6 +255,17 @@ def read_document(arguments: dict, ctx) -> str:
     if reading.notes:
         note += "\n没读到的内容：" + "；".join(reading.notes)
     return body + note
+
+
+async def wait_for_pictures(arguments: dict, ctx) -> None:
+    """模型要用图片里的内容而图片还在识别：等它识别完，最多等 PICTURE_WAIT_SECONDS。"""
+    library = getattr(ctx, "library", None)
+    if library is None or arguments.get("wait_for_pictures") is not True:
+        return
+    deadline = time.monotonic() + PICTURE_WAIT_SECONDS
+    while time.monotonic() < deadline and await asyncio.to_thread(
+            library.recognizing, str(arguments.get("file_id") or ""), ctx.student_id):
+        await asyncio.sleep(0.5)
 
 
 def run(name: str, arguments: dict, ctx) -> str:

@@ -8,6 +8,7 @@
 import { agendaPhrases } from "./phrases-agenda";
 import { extraPhrases } from "./phrases-extra";
 import { onboardingPhrases } from "./phrases-onboarding";
+import { schedulePhrases } from "./phrases-schedules";
 import { settingsPhrases } from "./phrases-settings";
 import { spaceSettingsPhrases } from "./phrases-space-settings";
 import { widgetPhrases } from "./phrases-widgets";
@@ -347,6 +348,7 @@ const basePhrases: Record<string, string> = {
   "编程代码实验台": "Code playground",
   "引用": "Mention",
   "引用资料或 Skill": "Mention a material or Skill",
+  "引用资料": "Mention a material",
   "其他学习空间": "Another space",
   "没有匹配的资料或 Skill": "No matching material or Skill",
   "正在读取资料和 Skills…": "Loading materials and Skills…",
@@ -519,7 +521,7 @@ const basePhrases: Record<string, string> = {
   "先列一个学习计划，再讲第一个概念": "Make a study plan, then explain the first concept",
   "按 Alt+Space 随时快问": "Press Alt+Space to ask quickly",
   "单份资料不能超过 100 MB。": "Each file must be 100 MB or smaller.",
-  "请上传 PDF、Word（.docx / .doc）、PowerPoint（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown 或 CSV 文件。": "Upload a PDF, Word (.docx / .doc), PowerPoint (.pptx / .ppt), Excel (.xlsx / .xls), TXT, Markdown or CSV file.",
+  "请上传 PDF、Word（.docx / .doc）、PowerPoint（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown、CSV 或代码文件。": "Upload a PDF, Word (.docx / .doc), PowerPoint (.pptx / .ppt), Excel (.xlsx / .xls), TXT, Markdown, CSV or code file.",
   "通用资料库": "General library",
   "已添加 {name} 至{scope}。": "Added {name} to {scope}.",
   "已删除 {name}。": "Deleted {name}.",
@@ -588,6 +590,7 @@ export const enPhrases: Record<string, string> = {
   ...basePhrases,
   ...agendaPhrases,
   ...onboardingPhrases,
+  ...schedulePhrases,
   ...settingsPhrases,
   ...spaceSettingsPhrases,
   ...widgetPhrases,

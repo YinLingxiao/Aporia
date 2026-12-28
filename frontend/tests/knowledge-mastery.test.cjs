@@ -100,6 +100,7 @@ test("knowledge API maps scoped IDs, tier and internal evidence fields", async (
     "@/lib/api/http-client": { request: async (...args) => { calls.push(args); return { knowledge: [raw] }; } },
     "@/lib/config": { API_BASE_URL: "api" },
     "./plan": {},
+    "./pages": {},
   });
   assert.deepEqual(await chatApi.spaceKnowledge("space/a"), [{
     id: "p-1", name: "栈", description: "", source: "outline", sortOrder: 3, parentId: "p-ancestor",

@@ -1,0 +1,73 @@
+/* 助理回复下面的来源：平时只有一行字，不和气泡抢 */
+.sources {
+  margin-top: 6px;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  transition: color var(--t-hover) var(--ease-out);
+}
+
+.toggle:hover {
+  color: var(--text);
+}
+
+.toggle:focus-visible,
+.list a:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.chevron {
+  transition: transform var(--t-hover) var(--ease-out);
+}
+
+.turned {
+  transform: rotate(180deg);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 4px 0 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  list-style: none;
+}
+
+.list a {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+
+.list a:hover {
+  background: var(--bg-hover);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}

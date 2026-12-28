@@ -97,7 +97,12 @@
 }
 
 /* 切换页面时淡入。只动透明度：子元素里有固定定位和自己带位移的 */
-.main > * {
+.view {
+  display: contents;
+}
+
+.main > *,
+.view > * {
   animation: global(kg-fade-in) var(--t-ui) var(--ease-out) backwards;
 }
 

@@ -6,6 +6,8 @@
 
 import io
 import re
+import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -664,6 +666,7 @@ def edit_docx(data: bytes, operations: list[dict]) -> tuple[bytes, list[str]]:
             targets = [p for p in document.paragraphs if find and find in p.text]
             if not targets:
                 raise DocumentError(f"第 {number} 项操作：没有找到包含「{find[:30]}」的段落。")
+            operation["before"] = "\n".join(p.text for p in targets)  # 删的是整段，改动卡片上要看得到全部
             for paragraph in targets:
                 paragraph._element.getparent().remove(paragraph._element)
             log.append(f"删除 {len(targets)} 个包含「{find[:20]}」的段落")
@@ -717,6 +720,8 @@ def edit_pptx(data: bytes, operations: list[dict]) -> tuple[bytes, list[str]]:
             index = int(operation.get("slide") or 0)
             if not 1 <= index <= len(presentation.slides):
                 raise DocumentError(f"第 {number} 项操作：没有第 {index} 页（共 {len(presentation.slides)} 页）。")
+            operation["before"] = "\n".join(
+                shape.text_frame.text for shape in presentation.slides[index - 1].shapes if shape.has_text_frame and shape.text_frame.text)
             slide_ids = presentation.slides._sldIdLst
             presentation.part.drop_rel(slide_ids[index - 1].rId)
             del slide_ids[index - 1]
@@ -725,7 +730,9 @@ def edit_pptx(data: bytes, operations: list[dict]) -> tuple[bytes, list[str]]:
             index = int(operation.get("slide") or 0)
             if not 1 <= index <= len(presentation.slides):
                 raise DocumentError(f"第 {number} 项操作：没有第 {index} 页。")
-            presentation.slides[index - 1].notes_slide.notes_text_frame.text = str(operation.get("text") or "")
+            notes_frame = presentation.slides[index - 1].notes_slide.notes_text_frame
+            operation["before"] = notes_frame.text
+            notes_frame.text = str(operation.get("text") or "")
             log.append(f"更新第 {index} 页备注")
         else:
             raise DocumentError(f"第 {number} 项操作的 op 不支持：{kind!r}（可用 replace / append_slides / delete_slide / set_notes）。")
@@ -753,6 +760,7 @@ def edit_xlsx(data: bytes, operations: list[dict]) -> tuple[bytes, list[str]]:
             if not re.fullmatch(r"[A-Za-z]{1,3}[1-9]\d{0,5}", cell):
                 raise DocumentError(f"第 {number} 项操作：单元格地址 {cell!r} 无效。")
             value = operation.get("value")
+            operation["before"] = sheet_of(operation, number)[cell.upper()].value  # 给改动卡片对照用
             sheet_of(operation, number)[cell.upper()] = _number(value) if isinstance(value, str) and not value.startswith("=") else value
             log.append(f"写入 {cell.upper()}")
         elif kind == "append_rows":
@@ -782,6 +790,49 @@ def edit_xlsx(data: bytes, operations: list[dict]) -> tuple[bytes, list[str]]:
     return out.getvalue(), log
 
 
+# 修改表格时能原样保留、或丢了也不影响内容的部件；编号和文件名会变，按类别比较
+_KEPT_PARTS = re.compile(
+    r"\[Content_Types\]\.xml|.*\.rels|docProps/.*|xl/(?:workbook|styles|sharedStrings|calcChain)\.xml|xl/theme/.*|"
+    r"xl/printerSettings/.*|xl/worksheets/sheet\d+\.xml|xl/drawings/drawing\d+\.xml|xl/comments.*|xl/drawings/.*\.vml|.*/")
+# 会丢的部件叫什么：前缀 → 告诉学生的说法；没列出来的一律算「其他内容」
+_PART_LABELS = (
+    ("xl/media/", "图片"), ("xl/pivot", "数据透视表"), ("xl/slicer", "切片器"), ("xl/timeline", "切片器"), ("xl/ctrlProps/", "控件"),
+    ("xl/activeX/", "控件"), ("xl/vbaProject", "宏"), ("xl/threadedComments/", "批注"), ("xl/persons/", "批注"), ("xl/diagrams/", "形状或文本框"),
+)
+
+
+def lost_parts(before: bytes, after: bytes) -> list[str]:
+    """改表格时 openpyxl 会丢掉它不认识的东西。返回丢了（或样式会变）的内容，有的话就不能覆盖原文件。
+
+    按「没见过的都算丢」来判断：宁可让学生下载对照，也不悄悄盖掉。
+    Word 和 PPT 的修改只动文字节点，其余部分原样保存，不需要检查。
+    """
+    def survey(data: bytes) -> Counter:
+        found: Counter = Counter()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for name in archive.namelist():
+                if not _KEPT_PARTS.fullmatch(name):
+                    found[next((label for prefix, label in _PART_LABELS if name.startswith(prefix)), f"?{re.sub(r'[0-9]+', '', name)}")] += 1
+                body = archive.read(name) if name.startswith(("xl/drawings/drawing", "xl/worksheets/sheet", "xl/sharedStrings")) else b""
+                if name.startswith("xl/drawings/"):
+                    found["形状或文本框"] += len(re.findall(rb"<(?:xdr:)?(?:sp|cxnSp|grpSp)[ >]", body))
+                    found["图片的裁剪或旋转"] += len(re.findall(rb"<a:srcRect [a-z]|<a:xfrm [^>]*(?:rot|flip[HV])=", body))
+                elif name.startswith("xl/worksheets/"):
+                    special = len(re.findall(rb"<x14:(?:sparklineGroup|conditionalFormatting|dataValidation)[ >]", body))
+                    found["迷你图或扩展的条件格式"] += special
+                    found["?ext"] += 0 if special else len(re.findall(rb"<ext ", body))
+                    found["单元格里的局部格式"] += len(re.findall(rb"<is>.*?<r>", body))
+                else:
+                    found["单元格里的局部格式"] += len(re.findall(rb"<r>", body))
+        return found
+
+    old, new = survey(before), survey(after)
+    # 图表的数量不变，但配色、标签等样式会被重写，同样不适合直接盖掉原文件
+    lost = [label for label, number in old.items() if new[label] < number or label.startswith("?xl/charts/")]
+    named = ["图表" if label.startswith("?xl/chart") else "其他内容" if label.startswith("?") else label for label in lost]
+    return sorted(set(named), key=lambda label: (label == "其他内容", named.index(label)))
+
+
 BUILDERS = {"docx": build_docx, "pdf": build_pdf, "xlsx": build_xlsx}
 EDITORS = {"docx": edit_docx, "pptx": edit_pptx, "xlsx": edit_xlsx}
 MIME = {
@@ -790,4 +841,6 @@ MIME = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pdf": "application/pdf",
     "md": "text/markdown; charset=utf-8",
+    "txt": "text/plain",
+    "csv": "text/csv",
 }

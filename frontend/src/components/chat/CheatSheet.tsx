@@ -18,12 +18,13 @@ const STATUS_LABEL: Record<string, string> = {
   needs_review: "待复习", suspected: "疑似", improving: "好转中", resolved: "已解决",
 };
 
-/* 打印时只保留一页纸本身：CSS Modules 不允许纯全局选择器，所以这段规则以内联 <style> 挂载。 */
+/* 打印时只保留一页纸本身：CSS Modules 不允许纯全局选择器，所以这段规则以内联 <style> 挂载。
+   深色主题下纸也要是白的：@page 管页边（桌面端会透出窗口底色），color-scheme 管一页纸没铺满的地方。 */
 const PRINT_CSS = `
 @media print {
-  @page { size: A4; margin: 7mm 8mm; }
+  @page { size: A4; margin: 7mm 8mm; background: #fff; }
   body > *:not([data-cheatsheet-root]) { display: none !important; }
-  html, body { overflow: visible !important; height: auto !important; background: Canvas !important; }
+  html, body { overflow: visible !important; height: auto !important; background: Canvas !important; color-scheme: light !important; }
 }`;
 
 /** 打印前可靠展开所有自测答案，并在打印结束后还原用户原先的展开状态。 */

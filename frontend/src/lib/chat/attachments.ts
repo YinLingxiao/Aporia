@@ -3,6 +3,9 @@
  */
 import { request } from "@/lib/api/http-client";
 import { API_BASE_URL } from "@/lib/config";
+import { UPLOAD_TIMEOUT_MS } from "@/lib/api/material-client";
+import { canLinkLocalFiles, linkLocalFile, syncLocalFiles } from "@/lib/materials/localFiles";
+import { CODE_EXTENSIONS } from "@/lib/materials/kinds";
 import type { CourseMaterial } from "@/lib/types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- wire payloads are mapped field by field below */
@@ -21,13 +24,17 @@ export interface FileAttachment {
   subjectId: string | null;
   /** 读取说明：哪些内容没有读到（图片里的字、隐藏页、扫描页……） */
   notes: string[];
+  /** 文字已经能用，图片还在后台识别 */
+  recognizing?: boolean;
 }
 
 /** 单份资料的上传上限，与后端 MAX_UPLOAD_BYTES 一致 */
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
 /** 文件选择器的 accept：图片仍走视觉上传，其余文档走附件上传 */
-export const DOCUMENT_EXTENSIONS = [".pdf", ".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls", ".txt", ".md", ".csv"] as const;
+export const DOCUMENT_EXTENSIONS: readonly string[] = [
+  ".pdf", ".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls", ".txt", ".md", ".csv", ...CODE_EXTENSIONS.map((ext) => `.${ext}`),
+];
 const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp"] as const;
 /**
  * 备用文件选择器的 accept。只写扩展名：混进 image/png 这类 MIME 类型后，Chromium 的文件对话框
@@ -46,7 +53,7 @@ const PICKER_TYPES = [{
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
     "application/vnd.ms-excel": [".xls"],
     "text/csv": [".csv"],
-    "text/plain": [".txt"],
+    "text/plain": [".txt", ...CODE_EXTENSIONS.map((ext) => `.${ext}`)],
     "text/markdown": [".md"],
     "image/png": [".png"],
     "image/jpeg": [".jpg", ".jpeg"],
@@ -63,6 +70,8 @@ type OpenFilePicker = (options: {
  * 返回 null 表示这个环境没有该接口，调用方改用隐藏的 <input type="file">；用户取消返回空数组。
  */
 export async function pickAttachmentFiles(): Promise<File[] | null> {
+  // 桌面端要记住文件在电脑上的位置，改完才能写回去；这个接口给出的文件不带位置，<input> 选的才带
+  if (canLinkLocalFiles()) return null;
   const open = (window as unknown as { showOpenFilePicker?: OpenFilePicker }).showOpenFilePicker;
   if (typeof open !== "function") return null;
   try {
@@ -92,7 +101,7 @@ export function kindFromName(name: string): AttachmentKind {
   return "text";
 }
 
-export type MaterialRef = Pick<CourseMaterial, "id" | "title" | "pageCount" | "subjectId">;
+export type MaterialRef = Pick<CourseMaterial, "id" | "title" | "pageCount" | "subjectId" | "recognizing">;
 
 /** 资料库里的一份资料，换成输入框和消息用的文件卡片数据 */
 export function materialToFile(material: MaterialRef): FileAttachment {
@@ -100,7 +109,7 @@ export function materialToFile(material: MaterialRef): FileAttachment {
   return {
     id: material.id, name: material.title, kind, units: material.pageCount,
     unitLabel: kind === "pptx" ? "张幻灯片" : kind === "xlsx" ? "个工作表" : kind === "docx" ? "节" : "页",
-    chars: 0, outline: [], subjectId: material.subjectId ?? null, notes: [],
+    chars: 0, outline: [], subjectId: material.subjectId ?? null, notes: [], recognizing: material.recognizing ?? false,
   };
 }
 
@@ -126,6 +135,7 @@ export function mapAttachment(data: Wire): FileAttachment {
     outline: Array.isArray(data.outline) ? data.outline.filter((item: unknown) => typeof item === "string") : [],
     subjectId: typeof data.subject_id === "string" && data.subject_id ? data.subject_id : null,
     notes: Array.isArray(data.notes) ? data.notes.filter((item: unknown) => typeof item === "string") : [],
+    recognizing: data.recognizing === true,
   };
 }
 
@@ -133,10 +143,16 @@ export const attachmentApi = {
   async upload(conversationId: string, file: File): Promise<FileAttachment> {
     const body = new FormData();
     body.append("file", file);
-    return mapAttachment(await request<Wire>(
+    const attachment = mapAttachment(await request<Wire>(
       API_BASE_URL, `/api/conversations/${encodeURIComponent(conversationId)}/attachments`,
-      { method: "POST", body, timeoutMs: 120_000 },
+      { method: "POST", body, timeoutMs: UPLOAD_TIMEOUT_MS },
     ));
+    linkLocalFile(file, attachment.id);
+    return attachment;
+  },
+  /** 一份资料当前的规模、读取说明和图片识别状态 */
+  async info(materialId: string): Promise<FileAttachment> {
+    return mapAttachment(await request<Wire>(API_BASE_URL, `/api/materials/${encodeURIComponent(materialId)}/info`));
   },
 };
 
@@ -146,6 +162,21 @@ const MARKER_RE = /^\[\[file:([A-Za-z0-9_-]+)\|([^\]\n]{1,200})\]\]\s*$/;
 export function formatFileMarker(attachment: Pick<FileAttachment, "id" | "name">): string {
   const safeName = attachment.name.replace(/[\]\n|]/g, " ").trim() || "附件";
   return `[[file:${attachment.id}|${safeName}]]`;
+}
+
+/**
+ * 桌面端：这段对话引用过的文件，用户可能刚在电脑上改过，发送前先读进新内容。浏览器里原样返回。
+ */
+export function withFreshFiles<Args extends unknown[], Result>(
+  content: string, messages: Array<{ role: string; content: string }> | undefined, send: (...args: Args) => Promise<Result>,
+): (...args: Args) => Promise<Result> {
+  if (!canLinkLocalFiles()) return send;
+  const texts = [content, ...(messages ?? []).filter((message) => message.role === "user").map((message) => message.content)];
+  const ids = [...new Set(texts.flatMap((text) => parseFileMarkers(text).files.map((file) => file.id)))].slice(0, 100);
+  return async (...args) => {
+    await syncLocalFiles(ids);
+    return send(...args);
+  };
 }
 
 /** 拆出开头的附件标记与其余正文；标记只在开头连续出现时识别 */
@@ -174,13 +205,13 @@ const SUMMARY: FileIntent = { id: "file_summary", label: "概括全文", prompt:
 const QUIZ: FileIntent = { id: "file_quiz", label: "出题自测", prompt: "根据这份材料出题考考我" };
 const TO_NOTES: FileIntent = { id: "file_to_notes", label: "整理成笔记", prompt: "把这份材料整理成复习笔记" };
 const CHECK_WORK: FileIntent = { id: "file_check_work", label: "检查作业", prompt: "帮我检查这份作业 / 试卷" };
-const EDIT: FileIntent = { id: "file_edit", label: "按要求修改", prompt: "请按下面的要求修改这份文件，改好后另存给我：\n" };
+const EDIT: FileIntent = { id: "file_edit", label: "按要求修改", prompt: "请按下面的要求修改这份文件：\n" };
 const DATA_EXPLAIN: FileIntent = { id: "file_data_explain", label: "看懂表格", prompt: "帮我看懂这张表格" };
 
 export function intentsFor(kind: AttachmentKind, name: string): FileIntent[] {
   const lower = name.toLowerCase();
   // 旧版 .doc / .ppt / .xls 和 PDF 不能原地修改（AI 只能读出来重新生成），所以不给「按要求修改」
-  const editable = /\.(docx|pptx|xlsx)$/.test(lower);
+  const editable = isDocumentFile(lower) && !/\.(doc|ppt|xls|pdf)$/.test(lower);
   if (kind === "xlsx" || lower.endsWith(".csv")) return editable ? [DATA_EXPLAIN, CLOSE_READ, EDIT] : [DATA_EXPLAIN, CLOSE_READ];
   return editable ? [CLOSE_READ, SUMMARY, TO_NOTES, QUIZ, CHECK_WORK, EDIT] : [CLOSE_READ, SUMMARY, TO_NOTES, QUIZ, CHECK_WORK];
 }

@@ -1,0 +1,65 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+.card {
+  height: 232px;
+}
+
+.icon {
+  flex-shrink: 0;
+  color: var(--accent-text);
+}
+
+.title {
+  font-size: var(--text-sm);
+}
+
+.preview {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text);
+  text-align: left;
+}
+
+.preview:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.preview > span {
+  height: 100%;
+  max-height: none;
+  padding: 10px 12px 0;
+}
+
+.tabs {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+}
+
+.tabs button {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.tabs button:hover {
+  color: var(--text);
+}
+
+.tabs button[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--text);
+  font-weight: 500;
+}

@@ -60,10 +60,11 @@ export function DatePicker({ value, onChange, ariaLabel, today, disabled, allowC
       if (byKeyboard.current) anchor.current?.focus();
     };
     document.addEventListener("mousedown", onPointer);
-    document.addEventListener("keydown", onKey);
+    // 捕获阶段：比外层弹窗先收到 Esc，只收起日历
+    document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("mousedown", onPointer);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
 

@@ -222,7 +222,7 @@ test("useChat keeps assistant out of conversations list while supporting activeC
     if (name === "@/lib/chat/api") return { chatApi: api };
     if (name === "@/lib/config") return { API_BASE_URL: root };
     if (name === "@/lib/api/errors") return { toApiError: (e) => e };
-    if (name === "@/lib/chat/attachments") return { parseFileMarkers: (text) => ({ files: [], body: text }) };
+    if (name === "@/lib/chat/attachments") return { parseFileMarkers: (text) => ({ files: [], body: text }), withFreshFiles: (_text, _messages, send) => send };
     return {};
   });
   const render = () => { cursor = 0; return useChat(noop, "u1"); };
@@ -535,15 +535,18 @@ test("MessageList hides learning_overview/suggest_study JSON, shows checking pro
       hasToolResultWidget: () => false,
       isToolResultWidgetType: () => false,
     };
+    if (id === "@/hooks/usePacedBubbles") return loadApi("hooks/usePacedBubbles.ts");
     if (id === "./WorkingIndicator") return { WorkingIndicator: ({ label }) => h("span", { "data-working": "1" }, label) };
     if (id === "./StudySuggestionsCard") return { StudySuggestionsCard: ({ suggestions }) => h("div", { "data-suggestions": suggestions.length }) };
     if (id === "./Markdown") return { CopyButton: empty, Markdown: ({ text }) => h("p", null, text), toCitationOpenRequest: (x) => x };
-    if (id === "@/lib/chat/attachments") return { parseFileMarkers: (text) => ({ files: [], body: text }) };
+    if (id === "@/lib/chat/attachments") return { parseFileMarkers: (text) => ({ files: [], body: text }), withFreshFiles: (_text, _messages, send) => send };
     if (id === "@/lib/chat/wakeEvents") return { isHiddenSystemMessage: () => false };
     if (id === "@/lib/chat/memoryWrites") return { withoutRevokedMemoryWrites: (_c, _m, items) => items ?? [], readMemoryWrites: () => [], storeMemoryWrites: noop, clearMemoryWrites: noop, rememberRevokedMemoryWrite: noop };
     if (id === "./widgets/memoryContext") return { MEMORY_CHANGED_EVENT: "m", MemoriesByIdContext: React.createContext({}) };
     if (id === "./widgets/widgetEvents") return { WidgetScopeContext: React.createContext("") };
     if (id === "@/lib/chat/messageNav") return { navTurns: () => [] };
+    if (id === "@/lib/chat/pages") return load("lib/chat/pages.ts", require);
+    if (id === "@/lib/chat/schedules") return loadApi("lib/chat/schedules.ts");
     if (id.endsWith(".css")) return css;
     if (["react", "react-dom", "react/jsx-runtime", "lucide-react"].includes(id)) return require(id);
     return stubs;
@@ -616,6 +619,12 @@ test("MessageList hides learning_overview/suggest_study JSON, shows checking pro
   assert.equal((bubbled.match(/aria-label="重新生成"/g) ?? []).length, 1);
   assert.doesNotMatch(bubbled, /tokens|存入空间笔记|class="actionGroup"/);
   assert.doesNotMatch(doneHtml, /timeMark|bubbleActions/);
+  // The assistant talks like a person: no thinking trace, only typing dots until the first bubble is ready
+  const thinking = (bubbles) => renderToStaticMarkup(h(MessageList, {
+    ...baseProps, bubbles, messages: [{ ...reply("r", 1, ago(1)), content: "", reasoning: "先看学情", status: "streaming" }],
+  }));
+  assert.match(thinking(true), /class="typing"/);
+  assert.doesNotMatch(thinking(false), /class="typing"/);
   // Long text is already split into bubbles, so only what the learner pastes folds
   const long = "很长".repeat(400);
   const folds = (role) => /aria-expanded/.test(renderToStaticMarkup(h(MessageList, {
@@ -644,6 +653,7 @@ test("ChatApp offers Assistant as the third mode, restores assistant view, sends
   const dependencies = {
     "@/components/LanguageProvider": { useI18n: () => i18n },
     "@/hooks/useSkillWrites": { useSkillWrites: noop },
+    "@/hooks/useSchedules": { useSchedules: () => ({ items: [], refresh: noop, unread: false }) },
     "@/hooks/useChat": {
       useChat: () => {
         const [assistantConversation, setAssistant] = React.useState(null);
@@ -715,8 +725,9 @@ test("ChatApp offers Assistant as the third mode, restores assistant view, sends
     "./widgets/SpaceOutlineCard": { SpaceOutlineMaterialCount: React.createContext(0) },
     "./Composer": {
       COMPOSER_ID: "chat-input",
-      Composer: ({ onModeChange, generalChat, textOnly }) =>
-        h("div", { "data-composer": "1", "data-text-only": textOnly ? "1" : "0", "data-has-mode": onModeChange ? "1" : "0", "data-general": generalChat ? "1" : "0" }),
+      ComposerCovered: React.createContext(false),
+      Composer: ({ onModeChange, generalChat, compact }) =>
+        h("div", { "data-composer": "1", "data-compact": compact ? "1" : "0", "data-has-mode": onModeChange ? "1" : "0", "data-general": generalChat ? "1" : "0" }),
     },
     "./AssistantIntro": { AssistantIntro: loadIntro() },
     "./MessageList": {
@@ -725,7 +736,7 @@ test("ChatApp offers Assistant as the third mode, restores assistant view, sends
         return h("output", { "data-messages-for": conversationId, "data-bubbles": bubbles ? "1" : "0" }, topSlot);
       },
     },
-    "../MaterialLibrary": { MaterialLibrary: ({ onBack }) => h("button", { "data-page-back": "1", onClick: onBack }) },
+    "../pages/ResourceLibrary": { ResourceLibrary: ({ onBack }) => h("button", { "data-page-back": "1", onClick: onBack }) },
     "./SubjectPage": { SubjectPage: ({ subject }) => h("section", { "data-subject": subject.id }) },
   };
   dependencies["./ConversationSidebar"] = load("components/chat/ConversationSidebar.tsx", (id) => {
@@ -756,7 +767,7 @@ test("ChatApp offers Assistant as the third mode, restores assistant view, sends
   const tab = (mode) => all(sidebar, (n) => n.getAttribute("data-mode") === mode)[0];
   const click = (node) => act(() => dispatch(node, "click"));
   const selected = () => all(sidebar, (n) => n.getAttribute("role") === "tab" && n.getAttribute("aria-selected") === "true").map((n) => n.getAttribute("data-mode"));
-  const inAssistant = () => all(tree, (n) => n.getAttribute("data-text-only") === "1").length === 1;
+  const inAssistant = () => all(tree, (n) => n.getAttribute("data-compact") === "1").length === 1;
   const sideButton = (label) => all(sidebar, (n) => n.tagName === "BUTTON" && n.textContent === label)[0];
 
   // Restored into assistant view automatically
@@ -765,13 +776,16 @@ test("ChatApp offers Assistant as the third mode, restores assistant view, sends
   assert.ok(inAssistant());
   assert.deepEqual(all(sidebar, (n) => n.getAttribute("role") === "tab").map((n) => n.textContent), ["对话", "学习", "助理"]);
 
-  // One long conversation: nothing to create here, and the list shows the spaces it looks across
-  assert.equal(sideButton("新对话"), undefined);
-  assert.equal(sideButton("新建学习空间"), undefined);
-  assert.ok(all(sidebar, (n) => n.getAttribute("title") === "数据结构")[0]);
+  // One long conversation: nothing to list, search or create here
+  const listed = () => all(sidebar, (n) => n.getAttribute("title") === "数据结构").length > 0;
+  for (const label of ["新对话", "新建学习空间", "搜索"]) assert.equal(sideButton(label), undefined);
+  assert.equal(listed(), false);
+  assert.ok(sideButton("日程"));
 
   await click(tab("learn"));
   assert.deepEqual(selected(), ["learn"]);
+  assert.ok(listed());
+  assert.ok(sideButton("搜索"));
   assert.ok(sideButton("新建学习空间"));
   await click(tab("assistant"));
   assert.deepEqual(selected(), ["assistant"]);
@@ -793,7 +807,7 @@ test("ChatApp offers Assistant as the third mode, restores assistant view, sends
   const composer = all(tree, (n) => n.getAttribute("data-composer") === "1")[0];
   assert.equal(composer.getAttribute("data-has-mode"), "0");
   assert.equal(composer.getAttribute("data-general"), "1");
-  assert.equal(composer.getAttribute("data-text-only"), "1");
+  assert.equal(composer.getAttribute("data-compact"), "1");
 
   const materialsLabel = i18n.t("sidebar.workspaceMaterials");
   // Coming back from another page returns to the assistant, never to it dressed as a normal chat

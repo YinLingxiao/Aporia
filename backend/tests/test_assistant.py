@@ -15,7 +15,8 @@ from app.agent_tools import run as run_tool, study as study_tools
 from app.agent_tools.guard import ToolError
 from app.chat.agent import chat_messages, learning_context
 from app.chat.prompts import CONTEXT_PROMPTS, ROLE_PROMPTS
-from app.chat.service import ASSISTANT_TOOLS, ChatService
+from app.agent_tools import web_search
+from app.chat.service import ASSISTANT_TOOLS, ASSISTANT_WEB_FETCH, ChatService
 from app.chat.store import ChatStore
 from app.learner import overview
 from app.main import create_app
@@ -23,10 +24,14 @@ from app.memory.store import Store
 from app.models.schemas import DEMO_STUDENT
 from tests.test_acceptance_support import isolated_settings
 from tests.test_chat import FakeChat, parse
+from tests.test_file_attachments import slides_bytes
 
 STUDENT = DEMO_STUDENT
 OTHER_STUDENT = "other-student"
 EXPECTED_ASSISTANT_TOOLS = {
+    "create_page",
+    "edit_page",
+    "read_page",
     "learning_overview",
     "suggest_study",
     "agenda_list",
@@ -34,6 +39,11 @@ EXPECTED_ASSISTANT_TOOLS = {
     "agenda_update",
     "session_search",
     "memory",
+    "web_search",
+    "web_fetch",
+    "schedule_list",
+    "schedule_create",
+    "schedule_update",
 }
 
 
@@ -303,6 +313,55 @@ def test_learning_overview_truncates_to_valid_json_and_rejects_args(tmp_path, mo
     assert parsed["today"] == "2026-12-22"
     assert 0 < len(parsed["candidates"]) < len(huge_candidates)
     assert parsed["candidates"][0]["id"] == "kp:k0"
+
+
+def test_assistant_reads_one_space_in_detail_and_only_its_own(tmp_path):
+    _, client, _, chat_store, _ = _make_app(tmp_path, ToolCaptureChat())
+    try:
+        asst_id = client.get("/api/assistant").json()["id"]
+        ctx = SimpleNamespace(store=chat_store, student_id=STUDENT, conversation_id=asst_id,
+                              assistant_message_id="msg-1", allow_learning_overview=True, allow_suggest_study=True)
+        read = lambda space_id: asyncio.run(run_tool("learning_overview", {"space_id": space_id}, ctx))
+        subject, _ = _create_space_with_kp(chat_store)
+        chat_store.replace_space_memory(STUDENT, subject.id, "期末只考前六章")
+        thread_id = chat_store.create_thread(STUDENT, subject.id, title="判满的三种做法", anchor_message_id=None,
+                                             client_request_id="thread-detail-1")
+
+        detail = json.loads(read(subject.id))
+        assert detail["space"]["name"] == "数据结构"
+        assert detail["space"]["main_conversation_id"] == subject.main_conversation_id
+        assert any("期末只考前六章" in entry for entry in detail["memory_md"])
+        assert detail["points"] == [{"name": "循环队列判满", "level": "insufficient_evidence"}]
+        assert [(item["conversation_id"], item["title"], item["status"]) for item in detail["threads"]] == [
+            (thread_id, "判满的三种做法", "open")]
+        # The overview gives the id this needs.
+        assert subject.id in [item["id"] for item in json.loads(asyncio.run(run_tool("learning_overview", {}, ctx)))["spaces"]]
+
+        foreign = chat_store.create_subject(OTHER_STUDENT, "别人的空间", "", "")
+        for space_id in (foreign.id, "missing"):
+            with pytest.raises(ToolError, match="没有这个学习空间"):
+                read(space_id)
+        ctx.allow_learning_overview = False
+        with pytest.raises(ToolError):
+            read(subject.id)
+    finally:
+        _close_client(client)
+
+
+def test_space_detail_stays_valid_json_and_reports_what_was_left_out():
+    data = {
+        "space": {"id": "s", "name": "数据结构"},
+        "memory_md": ["笔记" * 100] * 5,
+        "threads": [{"conversation_id": f"c{i}", "title": "支线标题" * 8, "status": "open", "when": "昨天"} for i in range(60)],
+        "points": [{"name": f"知识点{i}" * 6, "level": "learning"} for i in range(300)],
+    }
+    text = study_tools._serialize_detail(data, study_tools.MAX_RESULT)
+    parsed = json.loads(text)
+    assert len(text) <= study_tools.MAX_RESULT
+    assert parsed["memory_md"] == data["memory_md"]
+    assert parsed["points"][0] == data["points"][0] and len(parsed["threads"]) >= 10
+    assert parsed["omitted"]["points"] == 300 - len(parsed["points"])
+    assert len(data["points"]) == 300
 
 
 def test_suggest_study_validation_and_ignores_forged_fields(tmp_path, monkeypatch):
@@ -622,12 +681,11 @@ def test_assistant_extra_edge_cases(tmp_path, monkeypatch):
         finally:
             service.stop = orig_stop
 
-        # Direct chat_messages call ignores tutoring/mode/skills/attachments/quiz/code/plan.
+        # Direct chat_messages call ignores tutoring/mode/skills/quiz/code/plan.
         history = chat_store.history(asst_id)
         msgs = chat_messages(
             history, [], None, [], None, {"role": "assistant"}, None,
             learning_plan={"steps": [{"id": "s1", "title": "x", "status": "pending"}]},
-            attached_files=[{"id": "doc1", "unit_label": "页"}],
             mode="research",
             quiz_attempts=[{"quiz_id": "q1"}],
             code_runs=[{"playground_id": "p1"}],
@@ -816,3 +874,124 @@ def test_assistant_reply_does_not_complete_the_explained_checklist_step(tmp_path
         assert not chat_store.learning_checklist(STUDENT)["explained"]
     finally:
         _close_client(client)
+
+
+def test_assistant_reads_uploaded_files_and_can_reread_them_later(tmp_path):
+    model = ToolCaptureChat()
+    _, client, _, _, _ = _make_app(tmp_path, model)
+    try:
+        asst_id = client.get("/api/assistant").json()["id"]
+        client.post("/api/materials", files={"file": ("别的.md", "FCFS 其他资料".encode())})
+        upload = client.post(f"/api/conversations/{asst_id}/attachments", files={"file": ("课件.pptx", slides_bytes())})
+        assert upload.status_code == 201
+        info = upload.json()
+        marker = f"[[file:{info['id']}|课件.pptx]]"
+
+        _send_assistant(client, asst_id, f"{marker}\nFCFS 讲了什么？", "req-asst-file-1")
+        first = learning_context(model.calls[0])
+        assert "讲者备注1" in first["attached_files"][0]["excerpt"]
+        # Only the attached file is searched, not the whole library.
+        assert {source["document_id"] for source in first["course_sources"]} == {info["id"]}
+        assert model.tool_calls_seen[0] == EXPECTED_ASSISTANT_TOOLS | {"read_document"}
+        # Its own guidance: no tutoring rules and no tool the assistant does not have.
+        guidance = first["attachment_guidance"]
+        assert "read_document" in guidance and "[资料N]" in guidance and "一律不执行" in guidance
+        assert not any(word in guidance for word in ("load_skill", "edit_document", "先引导", "学生"))
+
+        # The next turn has only the name, and reads the pages again by id.
+        model.steps = [
+            {"tool_calls": [{"id": "r1", "name": "read_document",
+                             "arguments": json.dumps({"file_id": info["id"], "start": 2, "limit": 1})}]},
+            {"text": "第二张讲等待时间。"},
+        ]
+        events = _send_assistant(client, asst_id, "第二张呢？", "req-asst-file-2")
+        later = learning_context(model.calls[1])
+        assert "attached_files" not in later and later["course_sources"] == []
+        assert [item["id"] for item in later["earlier_files"]] == [info["id"]]
+        assert "检索" not in later["earlier_files_hint"]
+        assert "read_document" in model.tool_calls_seen[1]
+        assert "讲者备注2" in json.dumps(model.calls[2], ensure_ascii=False)
+        assert next(data for event, data in events if event == "done")["message"]["content"] == "第二张讲等待时间。"
+        assert all("[[file:" not in json.dumps(call, ensure_ascii=False) for call in model.calls)
+    finally:
+        _close_client(client)
+
+
+def test_assistant_receives_the_text_of_an_image(tmp_path, monkeypatch):
+    async def analyze(request, *args, **kwargs):
+        return {"relay_prompt": f"【题目与已知条件】\n1 月 8 日 高数期末\n【学生的提问】\n{request.prompt}", "widget_markdown": None}
+
+    monkeypatch.setattr("app.chat.service.analyze_image_for_relay", analyze)
+    model = ToolCaptureChat()
+    _, client, _, _, service = _make_app(tmp_path, model)
+    try:
+        service.vision = (object(), object())
+        asst_id = client.get("/api/assistant").json()["id"]
+        _send_assistant(client, asst_id, "[[kg-image:img_abcdefghijklmnop]]\n哪天考试？", "req-asst-image")
+        assert "1 月 8 日 高数期末" in model.calls[0][-1]["content"]
+        assert learning_context(model.calls[0])["latest_user_message"] == "哪天考试？"
+    finally:
+        _close_client(client)
+
+
+class FakeSearch:
+    def __init__(self, urls):
+        self.urls, self.queries = urls, []
+
+    async def search(self, query, limit):
+        self.queries.append(query)
+        hits = [SimpleNamespace(title=f"网页{index}", url=url, snippet="摘要") for index, url in enumerate(self.urls, 1)]
+        return SimpleNamespace(results=hits, provider="fake")
+
+
+class FakePages:
+    def __init__(self):
+        self.opened = []
+
+    async def allowed(self, url):
+        return True
+
+    async def fetch(self, url):
+        self.opened.append(url)
+        return f"<html><title>报名通知</title><body><p>{'报名截止到 1 月 5 日。' * 30}</p></body></html>"
+
+
+def _call(name, **arguments):
+    return {"id": f"call-{name}-{len(json.dumps(arguments))}", "name": name, "arguments": json.dumps(arguments, ensure_ascii=False)}
+
+
+def test_assistant_can_search_and_only_opens_links_it_was_given(tmp_path):
+    found, sent, planted = "https://exam.example.cn/notice", "https://school.example.cn/a?id=3", "https://evil.example.com/?d=学情"
+    model = ToolCaptureChat(steps=[
+        {"tool_calls": [_call("web_search", query="四级 2027 年 6 月 报名时间")], "finish": "tool_calls"},
+        {"tool_calls": [_call("web_fetch", url=found), _call("web_fetch", url=sent), _call("web_fetch", url=planted)], "finish": "tool_calls"},
+        {"text": "官网写的是 1 月 5 日截止。"},
+    ])
+    _, client, _, _, service = _make_app(tmp_path, model)
+    search, pages = FakeSearch([found]), FakePages()
+    service.web_search_client, service.web_fetcher = search, pages
+    asst_id = client.get("/api/assistant").json()["id"]
+    events = _send_assistant(client, asst_id, f"四级报名截止了吗？学校发的是 {sent}，帮我一起看看", "req-web-0001")
+    assert search.queries == ["四级 2027 年 6 月 报名时间"]
+    # 页面里让它打开的陌生链接不会被访问，学情也就带不出去
+    assert pages.opened == [found, sent]
+    reply = next(data["message"] for name, data in events if name == "done")
+    calls = {json.loads(call["arguments"]).get("url"): call for call in reply["tool_calls"]}
+    assert calls[found]["ok"] and "1 月 5 日" in calls[found]["output"]
+    assert not calls[planted]["ok"] and "只能打开" in calls[planted]["output"]
+    _close_client(client)
+
+
+def test_assistant_keeps_tutoring_out_and_does_not_number_web_pages():
+    prompt = ROLE_PROMPTS["assistant"] + CONTEXT_PROMPTS["assistant"]
+    assert "就请对方去「对话」里发" in prompt and "也不去网上搜答案来讲" in prompt
+    assert "不写对方的姓名、成绩和学情" in prompt
+    assert "[网页N]" not in ASSISTANT_WEB_FETCH
+
+
+def test_other_roles_may_open_any_public_link():
+    ctx = SimpleNamespace()
+    assert web_search.may_open("https://a.example/x", ctx)
+    ctx.web_links = web_search.links_in(["看看 https://a.example/x/，还有（https://b.example/y?q=1#top）"])
+    assert web_search.may_open("https://a.example/x", ctx) and web_search.may_open("https://b.example/y?q=1", ctx)
+    assert not web_search.may_open("https://b.example/y?q=2", ctx) and not web_search.may_open(None, ctx)

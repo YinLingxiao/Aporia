@@ -244,6 +244,7 @@ from app.chat.skills import attachment_guidance, builtin_skills
 @pytest.mark.parametrize("text,skill", [
     ("帮我把这份报告润色一下", "file_edit"), ("把第3页的标题改成栈的应用", "file_edit"), ("翻译这份文档", "file_edit"),
     ("请按下面的要求修改这份文件，改好后另存给我：\n把结论改短", "file_edit"),
+    ("请按下面的要求修改这份文件：\n把结论改短", "file_edit"),
     ("把这份材料做成PPT", "file_export"), ("导出成 Word", "file_export"), ("把笔记整理成Word文档", "file_export"),
     ("整理成笔记", "file_to_notes"), ("帮我检查这份作业", "file_check_work"),
     ("这份课件讲了什么", "file_summary"), ("第2页是什么意思", "file_qa"),

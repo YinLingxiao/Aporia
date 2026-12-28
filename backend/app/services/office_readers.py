@@ -41,6 +41,8 @@ class Reading:
     notes: list[str] = field(default_factory=list)
     # 识图模型读出来的文字（页码 → 文字）。原件里没有它，read_document 重新解析原件时要靠它补回
     extra: dict[int, str] = field(default_factory=dict)
+    # 每张图片识别出的文字（模型/图片指纹 → 文字）。传给识图时是已经识别过的，不用再花一次调用；返回时是这次用到的
+    pictures: dict[str, str] = field(default_factory=dict)
 
 
 def _x(element, expression: str):

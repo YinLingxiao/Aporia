@@ -3,6 +3,7 @@ import { ApiError } from "@/lib/api/errors";
 import { authHeader, mapSource, readDetail, request, statusToKind, type WireSource } from "@/lib/api/http-client";
 import { API_BASE_URL } from "@/lib/config";
 import type { Problem } from "@/lib/types";
+import { mapPageRef } from "./pages";
 import { mapPlan, mapPlanChanges } from "./plan";
 import type { ChatMode } from "./modes";
 import type {
@@ -58,7 +59,7 @@ function mapMemoryVersion(data: Wire): MemoryVersionSummary {
   return { id: data.id, source: data.source, createdAt: data.created_at };
 }
 
-function saveBlob(blob: Blob, filename: string): void {
+export function saveBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -73,6 +74,7 @@ interface SendMessageBody {
   content: string;
   client_request_id: string;
   mode?: ChatMode;
+  page_id?: string;
 }
 
 function mapMemorySync(data: Wire): SpaceMemorySync {
@@ -259,6 +261,7 @@ function mapMessage(data: Wire): ChatMessage {
     truncated: Boolean(data.truncated),
     reasoning: String(data.reasoning ?? ""),
     files: (Array.isArray(data.files) ? data.files : []).map(mapFile),
+    pages: (Array.isArray(data.pages) ? data.pages : []).map(mapPageRef),
     toolCalls: (data.tool_calls ?? []).map((call: Wire) => ({
       id: String(call.id), name: String(call.name), arguments: String(call.arguments ?? ""),
       output: String(call.output ?? ""), ok: call.ok !== false,
@@ -288,6 +291,7 @@ function mapMessage(data: Wire): ChatMessage {
       type: String(data.system_event.type),
       reportIds: Array.isArray(data.system_event.report_ids) ? data.system_event.report_ids.map(String) : [],
       threadIds: Array.isArray(data.system_event.thread_ids) ? data.system_event.thread_ids.map(String) : [],
+      title: data.system_event.title ?? null,
     } : null,
     spaceOutlineCard: data.space_outline_card === true,
     threadSummary: data.thread_summary ? {
@@ -354,7 +358,15 @@ function mapConversation(data: Wire): Conversation {
 const maybe = <T,>(value: Wire, map: (data: Wire) => T): T | null => (value ? map(value) : null);
 
 function mapFile(data: Wire): GeneratedFile {
-  return { id: String(data.id), name: String(data.name ?? "文件"), kind: String(data.kind ?? ""), size: Number(data.size ?? 0) };
+  const file: GeneratedFile = { id: String(data.id), name: String(data.name ?? "文件"), kind: String(data.kind ?? ""), size: Number(data.size ?? 0) };
+  if (typeof data.root_id !== "string" || !data.root_id) return file;
+  return {
+    ...file, rootId: data.root_id,
+    changes: (Array.isArray(data.changes) ? data.changes : []).map((item: Wire) => (
+      { label: String(item?.label ?? ""), before: String(item?.before ?? ""), after: String(item?.after ?? "") })),
+    changeCount: Number(data.change_count ?? 0),
+    lost: (Array.isArray(data.lost) ? data.lost : []).filter((item: unknown) => typeof item === "string"),
+  };
 }
 
 function mapEvent(type: string, data: Wire): StreamEvent | null {
@@ -376,6 +388,10 @@ function mapEvent(type: string, data: Wire): StreamEvent | null {
       return { type, text: String(data.text ?? "") };
     case "file":
       return { type, file: mapFile(data) };
+    case "page":
+      return { type, page: mapPageRef(data) };
+    case "tool_writing":
+      return { type, name: String(data.name ?? "") };
     case "reasoning":
       return { type, text: String(data.text ?? "") };
     case "done":
@@ -537,9 +553,10 @@ export const chatApi = {
   outbox(id: string): Promise<Outbox> {
     return request(root, `${path(id)}/outbox`, { cache: "no-store" });
   },
-  enqueue(id: string, content: string, clientRequestId: string, mode?: ChatMode): Promise<QueuedMessage> {
+  /** pageId：正开着哪一页说的，AI 据此直接改那一页 */
+  enqueue(id: string, content: string, clientRequestId: string, mode?: ChatMode, pageId?: string): Promise<QueuedMessage> {
     return request(root, `${path(id)}/outbox`, {
-      method: "POST", body: JSON.stringify({ content, client_request_id: clientRequestId, mode }),
+      method: "POST", body: JSON.stringify({ content, client_request_id: clientRequestId, mode, page_id: pageId }),
     });
   },
   editQueued(id: string, itemId: string, content: string): Promise<Outbox> {
@@ -1109,11 +1126,13 @@ export const chatApi = {
       method: "POST", body: JSON.stringify({ allow }),
     });
   },
-  sendMessage(id: string, content: string, clientRequestId: string, onEvent: (event: StreamEvent) => void, signal: AbortSignal, mode?: ChatMode) {
+  sendMessage(id: string, content: string, clientRequestId: string, onEvent: (event: StreamEvent) => void, signal: AbortSignal,
+    mode?: ChatMode, pageId?: string) {
     const body: SendMessageBody = {
       content,
       client_request_id: clientRequestId,
       ...(mode ? { mode } : {}),
+      ...(pageId ? { page_id: pageId } : {}),
     };
     return stream(`${path(id)}/messages`, JSON.stringify(body), onEvent, signal);
   },

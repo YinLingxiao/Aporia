@@ -356,6 +356,8 @@ class OpenAIResponsesChat:
                         "name": item.get("name") or "",
                         "arguments": item.get("arguments") or "",
                     }
+                    if item.get("name"):
+                        yield "tool_name", item["name"]
             elif kind == "response.function_call_arguments.delta":
                 key = data.get("item_id") or ""
                 if key in calls and isinstance(data.get("delta"), str):

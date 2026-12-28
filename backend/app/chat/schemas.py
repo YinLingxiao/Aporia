@@ -183,11 +183,15 @@ class DispatchedThread(BaseModel):
 
 
 class SystemEvent(BaseModel):
-    """Hidden user message that carries a coordinator-only event, such as a batch of Thread reports."""
+    """Hidden user message that no learner typed: a batch of Thread reports, or a scheduled task that came due."""
 
     type: str
     report_ids: list[str] = Field(default_factory=list)
     thread_ids: list[str] = Field(default_factory=list)
+    # 定时任务
+    schedule_id: str | None = None
+    title: str | None = None
+    planned_at: str | None = None
 
 
 class MessageAnchor(BaseModel):
@@ -214,6 +218,8 @@ class SendMessage(StrictModel):
     content: MessageText
     client_request_id: RequestId
     mode: ChatMode | None = None
+    # 说这句话时正开着的页面
+    page_id: Annotated[str, StringConstraints(max_length=64)] | None = None
 
 
 class AsideHistoryItem(StrictModel):
@@ -402,6 +408,8 @@ class ChatMessage(BaseModel):
     truncated: bool = False
     reasoning: str = ""
     files: list[dict] = Field(default_factory=list)
+    # Pages this reply wrote or edited: {id, title, action, excerpt, changes}
+    pages: list[dict] = Field(default_factory=list)
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     skill_writes: list[SkillWrite] = Field(default_factory=list)
     used_skills: list[UsedSkill] = Field(default_factory=list)

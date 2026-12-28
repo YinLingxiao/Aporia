@@ -224,8 +224,9 @@ const WIDGET_LANGUAGE = /^language-(?:knowgap-widget|widget|knowgap-visual)$/;
 /**
  * 聊天气泡：每个自然段一个气泡。标题和它下面的内容、引出列表的那句话和列表，都留在同一个气泡里；
  * 学习卡片单独成块；分隔线只用来断开气泡，自己不显示。
+ * limit 之后的气泡先藏着（助理一条条发），里面的卡片等轮到它再加载。
  */
-function bubblePlugin() {
+function bubblePlugin(limit = Infinity) {
   return (tree: HastNode) => {
     const bubbles: HastNode[] = [];
     let current: HastNode | null = null;
@@ -251,6 +252,11 @@ function bubblePlugin() {
       current.children!.push(node);
       afterHeading = heading;
     }
+    bubbles.slice(limit).forEach((bubble) => {
+      const className = bubble.properties!.className as string[];
+      if (className.includes(bubbleStyles.card)) bubble.children = [];
+      className.push(bubbleStyles.pending);
+    });
     tree.children = bubbles;
   };
 }
@@ -259,6 +265,8 @@ export interface MarkdownProps {
   text: string;
   /** 按自然段拆成聊天气泡显示 */
   bubbles?: boolean;
+  /** 先只显示前几个气泡 */
+  bubbleLimit?: number;
   live?: boolean;
   renderWidgets?: boolean;
   sources?: readonly SourceReference[];
@@ -269,7 +277,7 @@ export interface MarkdownProps {
  * 模型回复的 Markdown（GFM + $…$ / $$…$$ 公式，也认 \(…\) / \[…\]）。不渲染原始 HTML。
  * live：文字还在流式写入。学习卡片据此区分「还没写完」和「写坏了」。
  */
-export const Markdown = memo(function Markdown({ text, bubbles = false, live = false, renderWidgets = true, sources, onOpenCitation }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, bubbles = false, bubbleLimit = Infinity, live = false, renderWidgets = true, sources, onOpenCitation }: MarkdownProps) {
   const { t } = useI18n();
   const baseComponents = renderWidgets ? components : componentsWithoutWidgets;
   const sourceMap = useMemo(() => {
@@ -297,8 +305,8 @@ export const Markdown = memo(function Markdown({ text, bubbles = false, live = f
   const activeRehypePlugins = useMemo<Options["rehypePlugins"]>(() => {
     const cited = sources && onOpenCitation;
     if (!cited && !bubbles) return rehypePlugins;
-    return [...(rehypePlugins ?? []), ...(cited ? [citationPlugin(sourceMap)] : []), ...(bubbles ? [bubblePlugin] : [])];
-  }, [bubbles, onOpenCitation, sourceMap, sources]);
+    return [...(rehypePlugins ?? []), ...(cited ? [citationPlugin(sourceMap)] : []), ...(bubbles ? [[bubblePlugin, bubbleLimit] as [typeof bubblePlugin, number]] : [])];
+  }, [bubbles, bubbleLimit, onOpenCitation, sourceMap, sources]);
   return (
     <div className={cx(styles.markdown, bubbles && bubbleStyles.stack)}>
       <WidgetLiveContext.Provider value={live}>

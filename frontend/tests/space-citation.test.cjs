@@ -326,7 +326,7 @@ test('空间页更多菜单可打开设置，并在删除前询问资料去向',
   };
   const radios = (tree) => findAll(tree, (node) => node.type === 'input' && node.props.type === 'radio');
   const tree = renderConfirmation();
-  assert.equal(findAll(tree, (node) => node.type === 'legend')[0].props.children, '空间资料去向');
+  assert.equal(findAll(tree, (node) => node.type === 'legend')[0].props.children, '空间里的资料和页面');
   assert.deepEqual(radios(tree).map((node) => node.props.checked), [true, false]);
   radios(tree)[1].props.onChange();
   await button(renderConfirmation(), '删除').props.onClick();

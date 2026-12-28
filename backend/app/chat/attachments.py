@@ -16,6 +16,9 @@ ATTACHMENT_LINE = re.compile(r'^（附件：.*）\s*$', re.M)
 EXCERPT_BUDGET = 24_000
 EXCERPT_MIN = 6_000
 EARLIER_FILES = 5
+# 给模型看的说明：不是「没读到」，而是还没读完
+PICTURES_PENDING = ('文件里的图片还在识别，文字已经能用。只涉及文字时直接回答；'
+                    '要用到图片里的内容时，用 read_document 读对应的页并把 wait_for_pictures 设为 true，它会等识别完再返回。')
 
 
 def attachment_router(store: ChatStore, library: MaterialStore) -> APIRouter:
@@ -32,7 +35,7 @@ def attachment_router(store: ChatStore, library: MaterialStore) -> APIRouter:
             data = await file.read(MAX_UPLOAD_BYTES + 1)
             if len(data) > MAX_UPLOAD_BYTES:
                 raise HTTPException(413, '单份资料不能超过 100 MB。')
-            material = await library.add_with_ocr(student_id, file.filename or '', data, subject.id if subject else None)
+            material = await library.add_upload(student_id, file.filename or '', data, subject.id if subject else None)
             return await run_in_threadpool(library.attachment, material.id, student_id)
         finally:
             await file.close()
@@ -115,7 +118,9 @@ def prepare_attachment_history(history, library: MaterialStore | None, student_i
                         if index == latest_user:
                             item = {key: info[key] for key in ('id', 'name', 'kind', 'units', 'unit_label', 'outline')}
                             item['chars'] = info.get('chars')
-                            item['reading_notes'] = info.get('notes') or []
+                            item['reading_notes'] = list(info.get('notes') or [])
+                            if info.get('recognizing'):
+                                item['reading_notes'].append(PICTURES_PENDING)
                             item['excerpt'] = info['excerpt']
                             item['excerpt_complete'] = info.get('excerpt_complete', False)
                             attached.append(item)

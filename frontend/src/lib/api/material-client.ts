@@ -1,6 +1,7 @@
 import { API_BASE_URL } from "../config";
 import type { CourseMaterial, MaterialFolder, SourceReference } from "../types";
 import { authHeader, mapSource, request, type WireSource } from "./http-client";
+import { linkLocalFile } from "../materials/localFiles";
 import { ApiError } from "./errors";
 
 interface WireMaterial {
@@ -8,11 +9,13 @@ interface WireMaterial {
   page_count: number; chunk_count: number; created_at: string; subject_id?: string | null;
   folder_id?: string | null;
   size_bytes?: number;
+  recognizing?: boolean;
 }
 function mapMaterial(data: WireMaterial): CourseMaterial {
   return { id: data.id, title: data.title, kind: data.kind, pageCount: data.page_count,
     chunkCount: data.chunk_count, createdAt: data.created_at, subjectId: data.subject_id ?? null,
-    folderId: data.folder_id ?? null, sizeBytes: data.size_bytes ?? 0 };
+    folderId: data.folder_id ?? null, sizeBytes: data.size_bytes ?? 0,
+    recognizing: data.recognizing ?? false };
 }
 
 interface WireFolder {
@@ -41,7 +44,7 @@ interface WireExtractedText {
   notes?: string[];
 }
 /**
- * 上传要等后端读完整份资料：大课件里的图片逐张交给识图模型，后端最长约 150 秒再加写库时间。
+ * 有文字的资料很快就好，图片在后台识别；扫描件和全是图片的课件要等识图模型读完，后端最长约 150 秒再加写库时间。
  * 不能用普通请求的 65 秒超时，否则前端先报「没传上」，后端其实还在读。
  */
 export const UPLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -100,8 +103,10 @@ export function createMaterialClient(baseUrl = API_BASE_URL) {
     async upload(file: File, subjectId?: string, signal?: AbortSignal, folderId?: string | null): Promise<CourseMaterial> {
       const body = new FormData(); body.append("file", file);
       const query = folderQuery(subjectId, folderId);
-      return mapMaterial(await request<WireMaterial>(baseUrl, `/api/materials${query}`,
+      const material = mapMaterial(await request<WireMaterial>(baseUrl, `/api/materials${query}`,
         { method: "POST", body, signal, timeoutMs: UPLOAD_TIMEOUT_MS }));
+      linkLocalFile(file, material.id);
+      return material;
     },
     /** folderId 省略时保持老行为：后端只改 subject_id；传 null 表示放到目标根目录 */
     async move(id: string, subjectId: string | null, folderId?: string | null): Promise<CourseMaterial> {

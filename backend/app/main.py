@@ -24,8 +24,9 @@ from app.services.search_settings import SearchSettings
 from app.services.materials import MaterialStore
 from app.api.materials import material_router
 from app.api.validation import validation_detail
-from app.auth.deps import reset_student, set_student
+from app.auth.deps import current_student, reset_student, set_student
 from app.services.file_store import FileStore
+from app.services.recognition import RecognitionQueue
 from app.profile.router import profile_router
 from app.profile.store import ProfileStore
 from app.chat.router import chat_router
@@ -54,6 +55,7 @@ def create_app(settings: Settings | None = None, chat_model: ChatModel | None = 
     library = MaterialStore(store)
     file_store = FileStore(store)
     library.originals = file_store
+    library.recognizer = recognizer = RecognitionQueue(library)
     ai_settings = AISettings(settings)
     chatgpt_auth = ChatGPTAuth(settings)
     ai_settings.chatgpt = chatgpt_auth
@@ -81,12 +83,16 @@ def create_app(settings: Settings | None = None, chat_model: ChatModel | None = 
         library.migrate_legacy_owner(profile_store.student_id())
         await run_in_threadpool(shared_ssl_context)
         chat_service.recover()
-        milestone_watch = asyncio.create_task(chat_service.daily.watch_milestones())
+        recognizer.start()
+        watchers = [asyncio.create_task(chat_service.daily.watch_milestones()),
+                    asyncio.create_task(chat_service.schedules.watch())]
         try:
             yield
         finally:
-            milestone_watch.cancel()
-            await asyncio.gather(milestone_watch, return_exceptions=True)
+            for watcher in watchers:
+                watcher.cancel()
+            await asyncio.gather(*watchers, return_exceptions=True)
+            await recognizer.close()
             await chat_service.close()
             chatgpt_auth.close()
 
@@ -105,18 +111,22 @@ def create_app(settings: Settings | None = None, chat_model: ChatModel | None = 
 
     async def read_scanned_pdf(data: bytes):
         from app.services.pdf_ocr import ocr_pdf
-        return await ocr_pdf(data, service_models)
+        known = await run_in_threadpool(library.known_pictures, current_student(), data)
+        return await ocr_pdf(data, service_models, known=known)
     library.ocr = read_scanned_pdf
 
     async def read_slide_pictures(kind: str, data: bytes, reading):
         from app.services.slide_images import add_picture_text
         return await add_picture_text(kind, data, reading, service_models)
     library.slide_ocr = read_slide_pictures
+    library.vision_ready = lambda: service_models.vision_config(service_models.config()).configured
     app.include_router(material_router(library, lambda subject_id, student_id: chat_store.subject(subject_id, student_id) is not None))
     app.include_router(chat_router(chat_store, chat_service, get_display_name=lambda: profile_store.get()["display_name"],
                                    sandbox_origins=settings.cors_origins))
     from app.chat.attachments import attachment_router; app.include_router(attachment_router(chat_store, library))
     from app.chat.files_router import files_router; app.include_router(files_router(file_store))
+    from app.chat.pages_router import pages_router; app.include_router(pages_router(chat_store, chat_service.pages))
+    from app.chat.schedules_router import schedules_router; app.include_router(schedules_router(chat_service.schedules))
     from app.chat.plan_router import plan_router; app.include_router(plan_router(chat_store))
     from app.chat.quizzes import quiz_router; app.include_router(quiz_router(chat_store, chat_service))
     from app.chat.playgrounds import playground_router; app.include_router(playground_router(chat_store))

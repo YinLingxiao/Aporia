@@ -36,7 +36,7 @@ function controllerHarness() {
     if (name === '@/lib/chat/api') return { chatApi: api };
     if (name === '@/lib/config') return { API_BASE_URL: 'http://example.test' };
     if (name === '@/lib/api/errors') return { toApiError: (error) => error };
-    if (name === '@/lib/chat/attachments') return { parseFileMarkers: (text) => ({ files: [], body: text }) };
+    if (name === '@/lib/chat/attachments') return { parseFileMarkers: (text) => ({ files: [], body: text }), withFreshFiles: (_text, _messages, send) => send };
     return {};
   });
   const previousWindow = global.window;

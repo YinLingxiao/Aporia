@@ -48,7 +48,7 @@ const LIBRARY = [
 const empty = () => null;
 const tx = (text, vars) => Object.entries(vars ?? {}).reduce((out, [key, value]) => out.replace(`{${key}}`, value), text);
 
-async function setup(t, props = {}, { materials = LIBRARY, initial = "", list } = {}) {
+async function setup(t, props = {}, { materials = LIBRARY, initial = "", list, uploads, covered = false } = {}) {
   const state = { draft: initial, uploads: 0, conversations: 0 };
   const load = makeLoader({
     "components/LanguageProvider": { useI18n: () => ({ t: (key) => key, tx, lang: "zh" }) },
@@ -67,7 +67,18 @@ async function setup(t, props = {}, { materials = LIBRARY, initial = "", list } 
     } },
     "lib/api/material-client": { createMaterialClient: () => ({ list: list ?? (async () => materials) }) },
   });
-  const { Composer, detectTrigger } = load("components/chat/Composer.tsx");
+  if (uploads) {
+    const { attachmentApi } = load("lib/chat/attachments.ts");
+    attachmentApi.upload = async (cid, file) => {
+      uploads.push(`file:${cid}:${file.name}`);
+      return { id: "doc-1", name: file.name, kind: "docx", units: 1, unitLabel: "节", outline: [], notes: [], subjectId: null };
+    };
+    load("lib/api/vision-client.ts").uploadImage = async (file) => {
+      uploads.push(`image:${file.name}`);
+      return { marker: "[[kg-image:img_abcdefghijklmnop]]" };
+    };
+  }
+  const { Composer, ComposerCovered, detectTrigger } = load("components/chat/Composer.tsx");
   const events = load("components/chat/widgets/widgetEvents.ts");
   const previous = Object.fromEntries(["ResizeObserver", "sessionStorage", "requestAnimationFrame"].map((key) => [key, globalThis[key]]));
   const session = new Map();
@@ -80,10 +91,10 @@ async function setup(t, props = {}, { materials = LIBRARY, initial = "", list } 
   function Host() {
     const [draft, setDraft] = React.useState(initial);
     state.draft = draft;
-    return h(Composer, {
+    return h(ComposerCovered.Provider, { value: covered }, h(Composer, {
       value: draft, onChange: setDraft, onSend: empty, onStop: empty, phase: null, busy: false, autoFocusKey: "x",
       conversationId: "main", subjectId: "ds", acceptUnscoped: true, ...props,
-    });
+    }));
   }
   const container = await mount(t, h(Host));
   Object.assign(Object.getPrototypeOf(container), {
@@ -191,6 +202,12 @@ test("就这份资料提问：只挂附件，已经写的文字不动；只有�
   assert.equal(ui.state.draft, `${marker(LIBRARY[0])}\n这段我没看懂`);
 });
 
+test("上面盖着页面阅读层时，底下的输入框不接外面来的资料", async (t) => {
+  const ui = await setup(t, {}, { covered: true });
+  await act(async () => { assert.equal(ui.events.attachInComposer("main", LIBRARY[0]), false); });
+  assert.equal(ui.state.draft, "");
+});
+
 function drag(payload) {
   const type = "application/x-knowgap-material";
   return { dataTransfer: { types: [type], files: [], dropEffect: "", getData: (key) => (key === type ? JSON.stringify(payload) : "") } };
@@ -208,13 +225,36 @@ test("把资料拖进输入框挂成附件；文件夹给提示", async (t) => {
   assert.equal(ui.state.draft, `${marker(LIBRARY[2])}\n看这个`);
 });
 
-test("助理不接收资料：没有菜单，拖入给提示", async (t) => {
-  const ui = await setup(t, { textOnly: true });
+test("助理的精简输入框：能引用和上传，只列它用得上的入口", async (t) => {
+  const ui = await setup(t, { compact: true, subjectId: null });
   await ui.type("@第三章");
-  assert.equal(ui.options().length, 0);
-  await act(async () => dispatch(ui.dropZone(), "drop", drag({ kind: "material", id: "m1", title: "第三章 栈.pdf" })));
-  assert.equal(ui.state.draft, "@第三章");
-  assert.ok(ui.text().includes("助理暂不支持附件"));
+  const names = ui.options().map((node) => node.textContent);
+  assert.equal(names.length, 3);
+  assert.ok(!names.some((name) => name.includes("Skill")) && !ui.text().includes("Skill"));
+  await ui.click(ui.options()[0]);
+  const [first] = ui.state.draft.split("\n");
+  assert.match(first, /^\[\[file:(o1|m1|m2)\|/);
+  assert.ok(!ui.text().includes("出题自测"), "教学用的快捷按钮不出现");
+  await act(async () => dispatch(ui.dropZone(), "drop", drag({ kind: "material", id: "g1", title: "通用讲义.pdf" })));
+  assert.equal(ui.state.draft.split("\n")[1], marker(LIBRARY[0]));
+  await ui.click(all(ui.container, (node) => node.getAttribute?.("aria-label") === "composer.addMore")[0]);
+  assert.deepEqual(ui.items().map((node) => node.textContent), ["composer.attach", "composer.library"]);
+});
+
+test("助理里粘贴、拖入的文件和图片都会上传", async (t) => {
+  const uploads = [];
+  const ui = await setup(t, { compact: true, subjectId: null, conversationId: "asst" }, { initial: "看看这个", uploads });
+  await act(async () => dispatch(ui.dropZone(), "drop", {
+    preventDefault() {}, dataTransfer: { types: ["Files"], files: [{ name: "课程表.docx", type: "", size: 3 }] },
+  }));
+  await ui.settle();
+  const textarea = all(ui.container, (node) => node.tagName === "TEXTAREA")[0];
+  await act(async () => dispatch(textarea, "paste", {
+    preventDefault() {}, clipboardData: { files: [{ name: "截图.png", type: "image/png", size: 3 }] },
+  }));
+  await ui.settle();
+  assert.deepEqual(uploads, ["file:asst:课程表.docx", "image:截图.png"]);
+  assert.equal(ui.state.draft, "[[file:doc-1|课程表.docx]]\n[[kg-image:img_abcdefghijklmnop]]\n看看这个");
 });
 
 test("待发送列表显示文件名而不是标记，修改文字时附件保留", async (t) => {

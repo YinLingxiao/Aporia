@@ -1,5 +1,6 @@
 """下载 AI 生成的文件和学生自己上传的原件。"""
 
+import json
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
@@ -20,6 +21,16 @@ def files_router(files: FileStore) -> APIRouter:
         if found is None:
             raise HTTPException(404, "文件不存在或已被删除。")
         return public(found[0])
+
+    @router.get("/{file_id}/origin")
+    async def origin(file_id: str):
+        """桌面端写回原文件前核对用：改自哪份资料、经过哪些版本。只有 AI 在上传的文件上改出来的才有。"""
+        record = await run_in_threadpool(files.record, file_id, current_student())
+        if record is None or not record["root_id"]:
+            raise HTTPException(404, "这个文件没有对应的原文件。")
+        edit = json.loads(record["edit_json"])
+        return {"root_id": record["root_id"], "name": record["name"], "sha256": edit["sha256"],
+                "lineage": edit["lineage"], "lost": edit.get("lost", [])}
 
     @router.get("/{file_id}/download")
     async def download(file_id: str):

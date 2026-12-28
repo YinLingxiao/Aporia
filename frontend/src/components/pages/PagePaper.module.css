@@ -1,0 +1,97 @@
+/* 页面正文：读的东西，用正常的正文字号和颜色，一条一行 */
+.article {
+  --chat-text-w: none;
+
+  color: var(--text);
+}
+
+.title {
+  margin: 0 0 20px;
+  font-family: var(--font-display);
+  font-size: calc(var(--text-read) * 1.75);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.article > div {
+  line-height: 1.75;
+}
+
+.article table {
+  font-size: var(--text-md);
+}
+
+.article :is(h1, h2) {
+  margin-top: 34px;
+}
+
+.article > .title,
+.article > div > :first-child {
+  margin-top: 0;
+}
+
+.article :is(ul, ol) > li + li {
+  margin-top: 7px;
+}
+
+/* 引用块当提示框用：先看哪、要注意什么 */
+.article blockquote {
+  padding: 12px 16px;
+  color: var(--text);
+}
+
+/* 导出 PDF 用的那一份：屏幕上看不见，但要真的排出来，图示才量得到高度 */
+.paper[data-paper] {
+  --bg: #fff;
+  --bg-elevated: #fff;
+
+  position: fixed;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  width: 178mm;
+  background: #fff;
+  color: var(--text);
+  color-scheme: light;
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media print {
+  /* 选择器要和上面那条一样重，不然打印时还是透明的，得到一张白纸 */
+  .paper[data-paper] {
+    position: static;
+    width: auto;
+    opacity: 1;
+    print-color-adjust: exact;
+  }
+
+  .paper button {
+    display: none;
+  }
+
+  .paper :is(h1, h2, h3, h4) {
+    break-after: avoid;
+  }
+
+  .paper :is(blockquote, pre, tr, section, img) {
+    break-inside: avoid;
+  }
+
+  .paper :is(p, li) {
+    orphans: 2;
+    widows: 2;
+  }
+
+  /* 屏幕上能横向滚动的宽表格和代码，纸上要折行 */
+  .paper pre {
+    overflow: visible;
+    white-space: pre-wrap;
+  }
+
+  .paper div:has(> table) {
+    overflow: visible;
+  }
+}

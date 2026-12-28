@@ -177,7 +177,8 @@ def test_selected_mode_only_sends_its_body_cards_and_tools(tmp_path, mode):
     if mode == "research":
         assert not tools  # The server runs retrieval before the tool-free answer stage.
     else:
-        assert set(tools) == CHAT_MODE_TOOLS[mode] | {"load_skill", "session_search", "memory", "task_list", "skill_manage"}
+        assert set(tools) == CHAT_MODE_TOOLS[mode] | {
+            "load_skill", "session_search", "memory", "task_list", "skill_manage", "create_page", "edit_page", "read_page"}
 
 
 @pytest.mark.parametrize("skill_id", sorted(FILE_SKILLS))

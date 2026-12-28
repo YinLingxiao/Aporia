@@ -43,6 +43,55 @@
   max-width: var(--bubble-max, 100%);
 }
 
+/* 还没轮到发出来的气泡 */
+.stack > .pending {
+  display: none;
+}
+
+/* 刚发出来的气泡：一条条冒，不和别的动画叠在一起 */
+.pacing > .stack > * {
+  animation: bubble-pop var(--t-ui) var(--ease-out) backwards;
+}
+
+/* 正在输入：和气泡同一条间距 */
+.reply {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.reply > .stack:not(:has(> :not(.pending))) {
+  display: none;
+}
+
+.typing {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  width: fit-content;
+  min-height: calc(var(--text-read) * var(--leading-read));
+  padding: 8px 14px;
+  box-sizing: content-box;
+  border-radius: var(--bubble-radius);
+  background: var(--bg-bubble);
+}
+
+.typing > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  animation: typing-dot 1.2s ease-in-out infinite;
+}
+
+.typing > i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.typing > i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
 /* 用户这一侧 */
 .mine {
   align-self: flex-end;
@@ -61,5 +110,19 @@
   from {
     opacity: 0;
     transform: translateY(6px) scale(0.98);
+  }
+}
+
+@keyframes typing-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.4;
+    transform: none;
+  }
+
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
   }
 }

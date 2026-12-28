@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent,
+  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent,
 } from "react";
 import {
   ArrowUp, AtSign, Bold, Check, ChevronDown, ChevronLeft, ChevronRight, Code, CornerDownRight, Dumbbell,
@@ -12,6 +12,7 @@ import {
 import type { StreamPhase } from "@/hooks/useChat";
 import { useI18n } from "@/components/LanguageProvider";
 import { createMaterialClient } from "@/lib/api/material-client";
+import { useFileRecognition } from "@/lib/materials/recognition";
 import { modelLibraryApi, type ModelLibraryClient } from "@/lib/api/model-library";
 import { MAX_IMAGE_BYTES, uploadImage } from "@/lib/api/vision-client";
 import { toApiError } from "@/lib/api/errors";
@@ -156,8 +157,8 @@ interface ComposerProps {
   generalChat?: boolean;
   /** 当前对话所在的学习空间：`@` 菜单不列其他空间的技能 */
   subjectId?: string | null;
-  /** 助理只处理文字：不显示「+」菜单，也不接收粘贴或拖入的文件 */
-  textOnly?: boolean;
+  /** 助理的精简输入框：能加文件、图片和资料库里的资料，没有技能、练习和工作区这些它用不到的入口 */
+  compact?: boolean;
   /** 首页（还没有对话）上传文件前调用，返回承接文件的对话 ID */
   ensureConversation?: () => Promise<string | null>;
   /** 首页的文件全部被移除、没有可发送的附件时调用 */
@@ -172,6 +173,8 @@ interface ComposerProps {
 }
 
 export const COMPOSER_ID = "chat-input";
+/** 上面盖着页面阅读层：那里有同一段对话的另一个输入框，外面来的文字和资料由它来接 */
+export const ComposerCovered = createContext(false);
 const MAX_HEIGHT = 220;
 const GHOST_CACHE = new Map<string, string>();
 
@@ -241,7 +244,7 @@ export function skillsForSpace(mentions: MentionItem[], subjectId: string | null
 export function Composer({
   value: draft, onChange: onChangeRaw, onSend, onStop, onRevise, phase, busy, problems = [], onStartExercise, autoFocusKey,
   placeholder, hero = false, inputId = COMPOSER_ID, quote, onQuote, onClearQuote,
-  conversationId, acceptUnscoped = false, messages, generalChat = false, subjectId = null, textOnly = false, ensureConversation, onFilesCleared,
+  conversationId, acceptUnscoped = false, messages, generalChat = false, subjectId = null, compact = false, ensureConversation, onFilesCleared,
   modelKey = null, onModelKeyChange, modelClient, mode = null, onModeChange,
 }: ComposerProps) {
   const { t, tx } = useI18n();
@@ -316,7 +319,11 @@ export function Composer({
   // 微件事件按会话路由：带 id 的只给对应 Composer；无 id 的只给 acceptUnscoped 的
   const widgetScope = useRef({ conversationId, acceptUnscoped });
   widgetScope.current = { conversationId, acceptUnscoped };
+  const covered = useContext(ComposerCovered);
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
   const ownsWidgetEvent = (target: string | null | undefined) => {
+    if (coveredRef.current) return false;
     const { conversationId: mine, acceptUnscoped: unscoped } = widgetScope.current;
     return target ? target === mine : unscoped;
   };
@@ -369,6 +376,7 @@ export function Composer({
       return;
     }
     setLlmGhost("");
+    if (covered) return;
     let cancelled = false;
     void chatApi
       .suggestReply(conversationId)
@@ -384,7 +392,7 @@ export function Composer({
     return () => {
       cancelled = true;
     };
-  }, [conversationId, lastCompletedAssistantId, hero]);
+  }, [conversationId, lastCompletedAssistantId, hero, covered]);
 
   const activeGhost = !hero && !generating && !locked && !parsedDraft.files.length && lastCompletedAssistantId
     ? (llmGhost || instantGhost)
@@ -485,6 +493,7 @@ export function Composer({
   useEffect(() => {
     if (!conversationId) return;
     const textFor = (event: Event) => {
+      if (coveredRef.current) return null;
       const detail = (event as CustomEvent<ComposerTextDetail>).detail;
       return detail?.conversationId === conversationId && detail.text ? detail.text : null;
     };
@@ -742,7 +751,7 @@ export function Composer({
     }
     // 旧版 Office 也交给后端返回准确的 415 中文说明，不尝试读取二进制文件。
     if (!isDocumentFile(file.name) && !/\.(doc|ppt|xls)$/i.test(file.name)) {
-      setFileHint(tx("请选择图片（PNG、JPG、WebP）或 PDF、Word（.docx / .doc）、PPT（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown、CSV 文件。"));
+      setFileHint(tx("请选择图片（PNG、JPG、WebP）或 PDF、Word（.docx / .doc）、PPT（.pptx / .ppt）、Excel（.xlsx / .xls）、TXT、Markdown、CSV 或代码文件。"));
       return;
     }
     if (!conversationId && !ensureConversation) {
@@ -783,7 +792,6 @@ export function Composer({
   /** 资料库里已有的资料：不用再传一次，直接挂成附件，已经写的文字不动 */
   const attachMaterial = useCallback((material: MaterialRef) => {
     setAttachNote("");
-    if (textOnly) { setAttachNote(tx("助理暂不支持附件，请在学习空间或普通对话里上传。")); return; }
     if (locked) { setFileHint(tx("消息正在发送，稍等一下再添加资料。")); return; }
     const current = parseFileMarkers(draftRef.current);
     setFileHint("");
@@ -795,7 +803,7 @@ export function Composer({
     const file = materialToFile(material);
     rememberFile(file);
     writeDraft([...current.files, file], current.files.length ? current.body : draftRef.current);
-  }, [locked, textOnly, tx, writeDraft]);
+  }, [locked, tx, writeDraft]);
   useEffect(() => { attachRef.current = attachMaterial; });
 
   // Ctrl+V：剪贴板里的图片和文件直接当附件上传；纯文字照常粘贴
@@ -803,9 +811,8 @@ export function Composer({
     const files = Array.from(event.clipboardData.files);
     if (files.length === 0) return;
     event.preventDefault();
-    if (textOnly) { setAttachNote(tx("助理暂不支持附件，请在学习空间或普通对话里上传。")); return; }
     for (const file of files) void addFile(file);
-  }, [addFile, textOnly, tx]);
+  }, [addFile]);
 
   // 首页预建的对话只为承接文件：文件全被移除后通知上层删掉它，避免侧栏出现空对话
   const hadFiles = useRef(false);
@@ -816,6 +823,8 @@ export function Composer({
     else if (hadFiles.current) { hadFiles.current = false; onFilesCleared?.(); }
   }, [conversationId, fileTotal, onFilesCleared]);
 
+  useFileRecognition(parsedDraft.files.map((file) => file.id));
+
   const removeFile = useCallback((id: string) => {
     const current = bodyOf(draftRef.current);
     writeDraft(current.files.filter((f) => f.id !== id), current.body);
@@ -825,10 +834,9 @@ export function Composer({
     const kind = dragKind(event);
     if (!kind) return;
     event.preventDefault();
-    if (textOnly) return;
     dragDepth.current += 1;
     if (dragDepth.current === 1) setDragging(kind);
-  }, [textOnly]);
+  }, []);
 
   const onDragLeave = useCallback(() => {
     dragDepth.current = Math.max(0, dragDepth.current - 1);
@@ -856,10 +864,9 @@ export function Composer({
       }
       const files = Array.from(event.dataTransfer.files);
       if (files.length === 0) return;
-      if (textOnly) { setAttachNote(tx("助理暂不支持附件，请在学习空间或普通对话里上传。")); return; }
       for (const file of files) void addFile(file);
     },
-    [addFile, attachMaterial, textOnly, tx],
+    [addFile, attachMaterial, tx],
   );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -923,13 +930,13 @@ export function Composer({
   ].filter(Boolean).join(" · ");
 
   const syncTrigger = (text: string, caret: number) => {
-    const next = locked || textOnly ? null : detectTrigger(text, caret);
+    const next = locked ? null : detectTrigger(text, caret);
     if (!next) dismissedStart.current = -1;
     if (next && next.start === dismissedStart.current) {
       setTrigger(null);
       return;
     }
-    if (next) loadMentions();
+    if (next && !compact) loadMentions();
     if (next && trigger?.start !== next.start) loadMaterials();
     const same = trigger && next && trigger.start === next.start && trigger.query === next.query;
     if (same) return;
@@ -1119,8 +1126,8 @@ export function Composer({
   const popupId = `${inputId}-popup`;
 
   return (
-    <div className={cx(styles.composer, hero && styles.hero, textOnly && styles.pill, dragging && styles.dragging)} data-keep-panel>
-      {!hero && <PlanBar conversationId={conversationId} busy={generating || busy} />}
+    <div className={cx(styles.composer, hero && styles.hero, compact && styles.pill, dragging && styles.dragging)} data-keep-panel>
+      {!hero && !compact && <PlanBar conversationId={conversationId} busy={generating || busy} />}
       {!hero && <OutboxBar conversationId={conversationId} />}
       {generating && (phase === "reconnecting" || value.trim()) && <div className={styles.generationHint}>
         <span role="status">{phase === "reconnecting" ? tx("正在接回生成进度…") : tx("可以继续输入，Enter 加入待发送")}</span>
@@ -1136,7 +1143,7 @@ export function Composer({
           const kind = dragKind(event);
           if (!kind) return;
           event.preventDefault();
-          event.dataTransfer.dropEffect = locked || textOnly || (kind === "files" && generating) ? "none" : "copy";
+          event.dataTransfer.dropEffect = locked || (kind === "files" && generating) ? "none" : "copy";
         }}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
@@ -1189,7 +1196,7 @@ export function Composer({
             {parsedDraft.files.map((file) => {
               const attachment = recalledFile(file.id);
               return <FileCard key={file.id} name={attachment?.name ?? file.name} kind={attachment?.kind}
-                scale={attachment ? scaleOf(attachment) : undefined} notes={attachment?.notes}
+                scale={attachment ? scaleOf(attachment) : undefined} notes={attachment?.notes} recognizing={attachment?.recognizing}
                 onRemove={() => removeFile(file.id)} />;
             })}
             {pendingFiles.map((item) => (
@@ -1203,7 +1210,7 @@ export function Composer({
             ))}
           </div>
         )}
-        {parsedDraft.files.length > 0 && !value.trim() && (
+        {parsedDraft.files.length > 0 && !value.trim() && !compact && (
           <div className={styles.fileIntents} role="group" aria-label={tx("选择文件学习方式")}>
             {intentsFor(recalledFile(parsedDraft.files[0].id)?.kind ?? kindFromName(parsedDraft.files[0].name), parsedDraft.files[0].name)
               .map((intent) => <button key={intent.id} type="button" disabled={locked || generating} onClick={() => {
@@ -1253,7 +1260,7 @@ export function Composer({
           <div className={styles.cmdMenu} role="listbox" id={popupId} aria-label={tx("引用")}>
             <p className={styles.menuLabel}>
               <AtSign size={12} aria-hidden />
-              {tx("引用资料或 Skill")}
+              {tx(compact ? "引用资料" : "引用资料或 Skill")}
             </p>
             <div className={styles.cmdScroll}>
               {mentionItems.map((item, idx) => (
@@ -1280,7 +1287,8 @@ export function Composer({
               ))}
               {popupCount === 0 && (
                 <p className={styles.cmdEmpty}>{materialsState === "error" ? tx("资料列表没有读出来，请稍后再试。")
-                  : mentionsLoading || materialsState === "loading" ? tx("正在读取资料和 Skills…") : tx("没有匹配的资料或 Skill")}</p>
+                  : mentionsLoading || materialsState === "loading" ? tx(compact ? "正在读取资料…" : "正在读取资料和 Skills…")
+                  : tx(compact ? "没有找到这份资料" : "没有匹配的资料或 Skill")}</p>
               )}
             </div>
           </div>
@@ -1336,7 +1344,7 @@ export function Composer({
       </div>
       <div className={styles.toolbar}>
         <div className={styles.leftTools}>
-          {!textOnly && <div className={styles.menuAnchor} ref={menuRef}>
+          <div className={styles.menuAnchor} ref={menuRef}>
             <button
               type="button"
               className={styles.tool}
@@ -1346,7 +1354,7 @@ export function Composer({
                   if (next) {
                     setPlusPane("root");
                     setMenuDown(opensDown(menuRef.current));
-                    loadMentions();
+                    if (!compact) loadMentions();
                   }
                   return next;
                 });
@@ -1392,6 +1400,7 @@ export function Composer({
                       <ChevronRight size={14} className={styles.lobeMenuArrow} aria-hidden />
                     </button>
 
+                    {!compact && <>
                     <button
                       type="button"
                       role="menuitem"
@@ -1505,6 +1514,7 @@ export function Composer({
                       </span>
                     </button>
                     )}
+                    </>}
                   </>
                 ) : plusPane === "files" ? (
                   <>
@@ -1631,11 +1641,11 @@ export function Composer({
                 )}
               </div>
             )}
-          </div>}
+          </div>
 
           {/* 状态徽标：只在开启自动批准 / 绑定工作区时出现，点击打开 + 菜单里的对应项 */}
           <div className={styles.menuAnchor} ref={wsRef}>
-            {!textOnly && (autoApprove || workspace) && (
+            {!compact && (autoApprove || workspace) && (
               <span className={styles.statusBadges}>
                 {autoApprove && (
                   <button

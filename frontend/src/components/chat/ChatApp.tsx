@@ -21,12 +21,15 @@ import { errorText } from "@/lib/i18n/errors";
 import type { Translate } from "@/lib/i18n";
 import type { Problem } from "@/lib/types";
 import { chatApi } from "@/lib/chat/api";
+import { modelSetupIssue } from "@/lib/chat/modelIssue";
+import { OPEN_PAGE_EVENT } from "@/lib/chat/pages";
 import { whenOutlineReady } from "@/lib/chat/spaceOutline";
 import type { SpaceInput, SpaceMaterialDisposition, StudySuggestion, Subject } from "@/lib/chat/types";
 import type { AuthUser } from "@/lib/api/auth";
 import { applyAppearance, readAppearance } from "@/lib/appearance";
 import { useAuth } from "../auth/useAuth";
-import { MaterialLibrary } from "../MaterialLibrary";
+import { PAGE_COMPOSER_ID, PageReader } from "../pages/PageReader";
+import { ResourceLibrary } from "../pages/ResourceLibrary";
 import { MaterialPreviewPanel } from "../MaterialPreviewPanel";
 import { AssistantIntro } from "./AssistantIntro";
 import type { CitationOpenRequest } from "./Markdown";
@@ -34,7 +37,7 @@ import type { ModelSignal, ModelTestResult } from "../settings/ModelAccessCard";
 import { DesktopBridge } from "../desktop/DesktopBridge";
 import { SettingsDialog, type SettingsTab } from "../settings/SettingsDialog";
 import { Toaster, useToasts } from "../ui/Toaster";
-import { COMPOSER_ID, Composer } from "./Composer";
+import { COMPOSER_ID, Composer, ComposerCovered } from "./Composer";
 import { OPEN_SETTINGS_EVENT } from "./ModelPicker";
 import { ConversationSidebar, type SidebarMode } from "./ConversationSidebar";
 import { MemoryDrawer } from "./MemoryDrawer";
@@ -52,6 +55,10 @@ import { SpacesPage } from "./SpacesPage";
 import { LearnHome } from "../learn/LearnHome";
 import { AgendaPage } from "../agenda/AgendaPage";
 import { ReminderScheduler } from "../agenda/ReminderScheduler";
+import { ScheduleDialog, blankSchedule } from "../schedules/ScheduleDialog";
+import { ScheduleList } from "../schedules/ScheduleList";
+import { useSchedules } from "@/hooks/useSchedules";
+import { OPEN_SCHEDULE_EVENT, schedulesApi, type Schedule, type ScheduleFields } from "@/lib/chat/schedules";
 import { TaskComposer } from "../agenda/TaskComposer";
 import { OPEN_AGENDA_EVENT } from "./AgendaToolCard";
 import { SubjectPage, rememberSpacePanel } from "./SubjectPage";
@@ -111,13 +118,6 @@ function greeting(t: Translate, name: string, hour = new Date().getHours()): str
 
 function isTyping(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-}
-
-/** 配置类的模型错误（没填、地址或密钥不对、被拒绝）：重试没有用，要带用户去接模型。
- *  限流、超时这类临时问题不算，仍然走普通的失败提示。按后端返回的中文原文判断。 */
-const MODEL_SETUP_MARKS = ["模型未配置", "地址无效", "密钥", "拒绝访问", "认证方式", "API Key"];
-function modelSetupIssue(message?: string | null) {
-  return Boolean(message && MODEL_SETUP_MARKS.some((mark) => message.includes(mark)));
 }
 
 function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
@@ -315,7 +315,25 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     resetChatMode(null);
   }, [resetChatMode, view.type, subjectViewId]);
 
+  /** 正打开着读的页面，盖在主区域上；底下的界面不动，关掉就回到原处 */
+  const [openedPage, setOpenedPage] = useState<{ id: string; from: Element | null } | null>(null);
+  useEffect(() => {
+    const open = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) setOpenedPage({ id, from: document.activeElement });
+    };
+    window.addEventListener(OPEN_PAGE_EVENT, open);
+    return () => window.removeEventListener(OPEN_PAGE_EVENT, open);
+  }, []);
+  const closePage = useCallback(() => {
+    const from = openedPage?.from;
+    setOpenedPage(null);
+    // 等底下的界面恢复可用，再把焦点还给刚才点的那张卡片
+    if (from instanceof HTMLElement) window.setTimeout(() => from.focus({ preventScroll: true }), 0);
+  }, [openedPage]);
+
   const setView = useCallback((next: View) => {
+    setOpenedPage(null);
     setCitationPreview(null);
     setViewState(next);
     // 侧栏模式跟着主区域走；资料/日程是公共入口，保持当前模式
@@ -347,6 +365,41 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
     closeOverlays();
     void loadAssistant();
   }, [closeOverlays, loadAssistant, setView]);
+
+  const { streams: chatStreams, loadConversation: reloadConversation } = chat;
+  const assistantKnown = chat.assistantConversation?.id ?? null;
+  const schedules = useSchedules({
+    enabled: DATA_SOURCE === "api" && gate === "app",
+    open: view.type === "assistant" && !openedPage,
+    onActivity: useCallback(() => {
+      if (assistantKnown && !chatStreams[assistantKnown]) void reloadConversation(assistantKnown);
+    }, [assistantKnown, chatStreams, reloadConversation]),
+    onOpenAssistant: openAssistant,
+  });
+  /** 正在新建或修改的定时任务 */
+  const [scheduleDialog, setScheduleDialog] = useState<{ item: Schedule | null; initial: ScheduleFields } | null>(null);
+  const scheduleExit = useLeaving(scheduleDialog);
+  const refreshSchedules = schedules.refresh;
+  useEffect(() => {
+    const open = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      void schedulesApi.list().then((items) => {
+        const item = items.find((one) => one.id === id);
+        if (item) setScheduleDialog({ item, initial: item });
+        else push({ tone: "error", title: tx("这个定时任务已经删掉了。") });
+      }).catch((error) => push({ tone: "error", title: errorText(toApiError(error), t, lang) }));
+    };
+    window.addEventListener(OPEN_SCHEDULE_EVENT, open);
+    return () => window.removeEventListener(OPEN_SCHEDULE_EVENT, open);
+  }, [lang, push, t, tx]);
+  const changeSchedule = useCallback(async (action: Promise<unknown>, failed: string) => {
+    try {
+      await action;
+    } catch (error) {
+      push({ tone: "error", title: tx(failed), description: errorText(toApiError(error), t, lang) });
+    }
+    void refreshSchedules();
+  }, [lang, push, refreshSchedules, t, tx]);
 
   const handleReviewSuggestion = useCallback(async (item: StudySuggestion) => {
     const prompt = tx("我想复习「{topic}」，先出一道小题看看我卡在哪", { topic: item.topic });
@@ -381,6 +434,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   }
 
   function handleSidebarModeChange(next: SidebarMode) {
+    setOpenedPage(null);
     if (next === "assistant") {
       if (view.type !== "assistant") openAssistant();
       return;
@@ -516,7 +570,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
       if (modelConfigured !== true || gate !== "app" || settingsOpen || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) return;
       if (event.key === "/") {
         event.preventDefault();
-        document.getElementById(COMPOSER_ID)?.focus();
+        (document.getElementById(PAGE_COMPOSER_ID) ?? document.getElementById(COMPOSER_ID))?.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -585,10 +639,23 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
   const openCitationPreview = useCallback((request: CitationOpenRequest) => {
     if (chat.activeId) setCitationPreview({ conversationId: chat.activeId, request });
   }, [chat.activeId]);
+  const assistantChatId = chat.assistantConversation?.id;
+  const openAssistantCitation = useCallback((request: CitationOpenRequest) => {
+    if (assistantChatId) setCitationPreview({ conversationId: assistantChatId, request });
+  }, [assistantChatId]);
 
   const showConversation = (id: string) => {
     setView({ type: "chat" });
     openConversation(id);
+    closeOverlays();
+  };
+  /** 从页面回到它所在的对话：助理、学习空间的主线或支线、普通对话 */
+  const showPageConversation = (id: string, subjectId: string | null) => {
+    if (id === assistantChatId) { openAssistant(); return; }
+    const space = subjectId ? chat.subjects.find((subject) => subject.id === subjectId) : null;
+    if (!space) { showConversation(id); return; }
+    rememberSpacePanel(space.id, id === space.mainConversationId ? null : id);
+    openSpace(space.id);
     closeOverlays();
   };
   // AI 回复里「已加入日程」卡片的「在日程中查看」
@@ -795,12 +862,28 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
             avatarUrl={user.avatarUrl}
             mode={sidebarMode}
             onModeChange={handleSidebarModeChange}
-
+            assistantUnread={schedules.unread}
+            onNewSchedule={() => setScheduleDialog({ item: null, initial: blankSchedule() })}
+            schedules={(
+              <ScheduleList
+                items={schedules.items}
+                onOpen={(item) => setScheduleDialog({ item, initial: item })}
+                onExample={(initial) => setScheduleDialog({ item: null, initial })}
+                onRun={(item) => {
+                  if (view.type !== "assistant") openAssistant();
+                  else closeOverlays();
+                  void changeSchedule(schedulesApi.run(item.id), "没能运行");
+                }}
+                onToggle={(item) => void changeSchedule(schedulesApi.update(item.id, { enabled: !item.enabled }), "没能改动定时任务")}
+              />
+            )}
           />
         </div>
       </aside>
 
       <main className={styles.main}>
+        <ComposerCovered.Provider value={Boolean(openedPage)}>
+        <div className={styles.view} inert={Boolean(openedPage)}>
         {gate === "checking" ? (
           <StartupStatus
             error={welcomeError}
@@ -827,7 +910,8 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
             onSkip={() => void skipWelcome()}
           />
         ) : materialsOpen ? (
-          <MaterialLibrary
+          <ResourceLibrary
+            onNotify={push}
             enabled
             unassigned
             subjects={chat.subjects}
@@ -909,6 +993,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
                     onOpenMemories={openMemories}
                     onDecideTool={(approvalId, allow) => void chat.decideTool(approvalId, allow)}
                     onSendText={(text) => chat.sendTo(assistantId, text)}
+                    onOpenCitation={openAssistantCitation}
                     onReviewSuggestion={handleReviewSuggestion}
                     onStudySuggestionsChange={chat.patchStudySuggestions}
                   />
@@ -927,7 +1012,7 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
                     conversationId={assistantId}
                     messages={assistantThread?.messages}
                     generalChat
-                    textOnly
+                    compact
                     placeholder={t("assistant.placeholder")}
                     value={chat.draftFor(assistantId)}
                     onChange={(value) => chat.setDraftFor(assistantId, value)}
@@ -953,6 +1038,14 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
                 </div>
               )}
             </div>
+            {assistantId && citationPreview?.conversationId === assistantId && (
+              <MaterialPreviewPanel
+                citation={citationPreview.request}
+                initialPage={citationPreview.request.page}
+                quote={citationPreview.request.excerpt}
+                onClose={() => setCitationPreview(null)}
+              />
+            )}
           </div>
         ) : view.type === "agenda" ? (
           <AgendaPage
@@ -1235,6 +1328,21 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
             </div>
           </div>
         )}
+        </div>
+        </ComposerCovered.Provider>
+        {openedPage && !appBlocked && (
+          <PageReader
+            key={openedPage.id}
+            id={openedPage.id}
+            chat={chat}
+            sidebarOpen={sidebarOpen}
+            onOpenSidebar={() => setSidebarOpen(true)}
+            onClose={closePage}
+            onNotify={push}
+            onOpenModels={() => openSettings("models")}
+            onOpenConversation={showPageConversation}
+          />
+        )}
       </main>
 
       {memoryExit.value && (
@@ -1375,6 +1483,24 @@ function AuthenticatedChat({ user, onRename, onUploadAvatar, onRemoveAvatar }: {
             rememberSpacePanel(spaceSettings.id, id === spaceSettings.mainConversationId ? null : id);
             setView({ type: "subject", id: spaceSettings.id });
           }}
+        />
+      )}
+      {scheduleExit.value && (
+        <ScheduleDialog
+          leaving={scheduleExit.leaving}
+          item={scheduleExit.value.item}
+          initial={scheduleExit.value.initial}
+          onClose={() => setScheduleDialog(null)}
+          onSave={async (fields) => {
+            const id = scheduleExit.value?.item?.id;
+            await (id ? schedulesApi.update(id, fields) : schedulesApi.create(fields));
+            void refreshSchedules();
+          }}
+          onDelete={scheduleExit.value.item ? async () => {
+            await schedulesApi.remove(scheduleExit.value!.item!.id);
+            void refreshSchedules();
+          } : null}
+          onOpenStartup={window.knowgap ? () => { setScheduleDialog(null); openSettings("general"); } : undefined}
         />
       )}
       {createSpaceExit.value && (

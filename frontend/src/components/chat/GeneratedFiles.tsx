@@ -4,10 +4,18 @@ import { useState } from "react";
 import { CircleAlert, Download, FileSpreadsheet, FileText, FileType, Loader2, Presentation } from "lucide-react";
 import { chatApi } from "@/lib/chat/api";
 import type { GeneratedFile } from "@/lib/chat/types";
+import { EditedFile, isSuperseded } from "./EditedFile";
 import styles from "./GeneratedFiles.module.css";
 
 const ICON = { docx: FileType, pptx: Presentation, xlsx: FileSpreadsheet, pdf: FileText, md: FileText } as const;
-const LABEL: Record<string, string> = { docx: "Word", pptx: "PPT", xlsx: "Excel", pdf: "PDF", md: "Markdown" };
+const LABEL: Record<string, string> = { docx: "Word", pptx: "PPT", xlsx: "Excel", pdf: "PDF", md: "Markdown", csv: "CSV" };
+
+/** 代码文件的类型记作 txt，显示真正的扩展名 */
+function labelOf(file: GeneratedFile): string {
+  if (LABEL[file.kind]) return LABEL[file.kind];
+  const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1].toUpperCase();
+  return !extension || extension === "TXT" ? "文本" : extension;
+}
 
 export function sizeText(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -30,13 +38,13 @@ export function GeneratedFiles({ files }: { files: GeneratedFile[] }) {
 
   return (
     <div className={styles.list} role="list" aria-label="生成的文件">
-      {files.map((file) => {
+      {files.filter((file, index) => !isSuperseded(file, files.slice(index + 1))).map((file) => {
         const Icon = ICON[file.kind as keyof typeof ICON] ?? FileText;
         const status = state[file.id];
         const failed = status !== undefined && status !== "busy";
-        return (
+        const row = (
           <button
-            key={file.id} type="button" role="listitem" className={styles.card}
+            key={file.id} type="button" role={file.rootId ? undefined : "listitem"} className={styles.card}
             disabled={status === "busy"} onClick={() => void download(file)}
             title={`下载 ${file.name}`}
           >
@@ -46,7 +54,7 @@ export function GeneratedFiles({ files }: { files: GeneratedFile[] }) {
             <span className={styles.text}>
               <span className={styles.name}>{file.name}</span>
               <span className={failed ? styles.error : styles.meta} role={failed ? "alert" : undefined}>
-                {failed ? status : `${LABEL[file.kind] ?? file.kind.toUpperCase()} · ${sizeText(file.size)}`}
+                {failed ? status : `${labelOf(file)} · ${sizeText(file.size)}`}
               </span>
             </span>
             <span className={styles.action} aria-hidden>
@@ -54,6 +62,7 @@ export function GeneratedFiles({ files }: { files: GeneratedFile[] }) {
             </span>
           </button>
         );
+        return file.rootId ? <EditedFile key={file.id} file={file}>{row}</EditedFile> : row;
       })}
     </div>
   );

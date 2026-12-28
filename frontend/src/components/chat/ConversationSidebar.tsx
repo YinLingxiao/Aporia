@@ -2,12 +2,12 @@
 
 import {
   useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
-  type KeyboardEvent as ReactKeyboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent, type ReactNode,
 } from "react";
 import { BrandLockup } from "@/components/Brand";
 import { createPortal } from "react-dom";
 import {
-  ArrowUpDown, BookOpen, CalendarCheck, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FolderKanban, LayoutGrid,
+  AlarmClock, ArrowUpDown, BookOpen, CalendarCheck, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FolderKanban, LayoutGrid,
   MessageCircle, MoreHorizontal, PanelLeftClose, PenLine, Pencil, Plus, Search, Settings, Sparkles, Trash2, User, X,
 } from "lucide-react";
 import type { ApiError } from "@/lib/api/errors";
@@ -74,6 +74,11 @@ interface SidebarProps {
   /** 当前侧栏模式；缺省按对话模式渲染 */
   mode?: SidebarMode;
   onModeChange?: (mode: SidebarMode) => void;
+  /** 助理一栏的内容：定时任务 */
+  schedules?: ReactNode;
+  onNewSchedule?: () => void;
+  /** 定时任务说了话、还没看 */
+  assistantUnread?: boolean;
 }
 
 type IsoDate = string | null | undefined;
@@ -145,13 +150,14 @@ function chatGroupOf(iso: IsoDate, now: Date): ChatGroup {
   return "earlier";
 }
 
-function ModeSwitch({ mode, away, onModeChange }: {
+function ModeSwitch({ mode, away, unread, onModeChange }: {
   mode: SidebarMode;
+  unread: boolean;
   /** 主区域是日程或资料库：三项都不亮，点任何一项（包括原来那项）都能回去 */
   away: boolean;
   onModeChange?: (mode: SidebarMode) => void;
 }) {
-  const { t } = useI18n();
+  const { t, tx } = useI18n();
   return (
     <div className={styles.segmented} role="tablist" aria-label={t("sidebar.modeAria")}>
       {MODES.map(({ value, label, Icon }, index) => {
@@ -180,6 +186,7 @@ function ModeSwitch({ mode, away, onModeChange }: {
           >
             <Icon size={14} aria-hidden />
             <span>{t(label)}</span>
+            {value === "assistant" && unread && <span className={styles.unread} role="img" aria-label={tx("有新消息")} />}
           </button>
         );
       })}
@@ -739,9 +746,11 @@ function AvatarMenu({
 }
 
 export function ConversationSidebar(props: SidebarProps) {
-  const { lang, t } = useI18n();
+  const { lang, t, tx } = useI18n();
   const { conversations, subjects, loading, error, activeId, generatingIds } = props;
   const mode = props.mode ?? "chat";
+  // 助理只有一条长期对话：没有对话列表，这一栏放定时任务
+  const hasList = mode !== "assistant";
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [sort, setSort] = useState<SortField>("updated");
@@ -840,7 +849,7 @@ export function ConversationSidebar(props: SidebarProps) {
       </header>
 
       <div className={styles.topArea}>
-        <ModeSwitch mode={mode} away={props.agendaActive || props.materialsActive} onModeChange={props.onModeChange} />
+        <ModeSwitch mode={mode} away={props.agendaActive || props.materialsActive} unread={Boolean(props.assistantUnread)} onModeChange={props.onModeChange} />
         <div className={styles.navList}>
           <button
             type="button"
@@ -860,7 +869,7 @@ export function ConversationSidebar(props: SidebarProps) {
             <FolderKanban size={16} aria-hidden />
             <span>{t("sidebar.workspaceMaterials")}</span>
           </button>
-          <button
+          {hasList && <button
             type="button"
             ref={searchTriggerRef}
             className={cx(styles.navRow, searchActive && styles.navRowActive)}
@@ -876,7 +885,7 @@ export function ConversationSidebar(props: SidebarProps) {
           >
             <Search size={16} aria-hidden />
             <span>{t("sidebar.search")}</span>
-          </button>
+          </button>}
           {mode === "learn" && (
             <button
               type="button"
@@ -892,7 +901,8 @@ export function ConversationSidebar(props: SidebarProps) {
       </div>
 
       <div className={styles.scroll}>
-        <div className={styles.listFade} key={mode}>
+        {!hasList && <div className={styles.listFade} key={mode}>{props.schedules}</div>}
+        {hasList && <div className={styles.listFade} key={mode}>
           <div className={styles.listHeader}>
             <h2 className={styles.listTitle}>
               <span>{t(mode === "chat" ? "sidebar.chatListTitle" : "sidebar.spaceListTitle")}</span>
@@ -976,11 +986,18 @@ export function ConversationSidebar(props: SidebarProps) {
               </ul>
             )
           ))}
-        </div>
+        </div>}
       </div>
 
-      {/* 助理只有一条长期对话，没有可新建的内容 */}
-      {mode !== "assistant" && (
+      {!hasList && props.onNewSchedule && (
+        <div className={styles.actionBar}>
+          <button type="button" className={styles.primaryAction} onClick={props.onNewSchedule}>
+            <AlarmClock size={15} aria-hidden />
+            <span>{tx("新建定时任务")}</span>
+          </button>
+        </div>
+      )}
+      {hasList && (
         <div className={styles.actionBar}>
           <button
             type="button"

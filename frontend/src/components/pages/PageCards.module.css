@@ -1,0 +1,107 @@
+.list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.card,
+.row {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  color: var(--text);
+  text-align: left;
+  transition: border-color var(--t-hover) var(--ease-out), background-color var(--t-hover) var(--ease-out);
+}
+
+.card:hover,
+.row:hover {
+  border-color: var(--accent);
+}
+
+.card:focus-visible,
+.row:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 440px);
+  overflow: hidden;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.head > svg,
+.row > svg {
+  flex-shrink: 0;
+  color: var(--accent-text);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.open,
+.count {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.card:hover .open,
+.row:hover .open {
+  color: var(--accent-text);
+}
+
+.excerpt {
+  display: block;
+  max-height: 172px;
+  overflow: hidden;
+  padding: 12px 14px 0;
+  mask-image: linear-gradient(#000 45%, transparent);
+  pointer-events: none;
+}
+
+/* 预览是小一号的正文，标题不再放大 */
+.excerpt > div {
+  font-size: var(--text-sm);
+}
+
+.excerpt :is(h1, h2, h3, h4) {
+  margin: 10px 0 4px;
+  font-size: var(--text-md);
+}
+
+.excerpt :is(p, ul, ol, blockquote) {
+  margin-bottom: 8px;
+}
+
+.row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 38px;
+  padding: 7px 14px;
+}
+
+.row .title {
+  font-size: var(--text-sm);
+}

@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 from app.agenda import store as agenda
+from app.chat.history import relative_time
 from app.learner.mastery import _timestamp
 from app.learner.query import subject_knowledge_mastery
 
@@ -407,6 +408,25 @@ def learning_overview(store, student_id: str, *, as_of: datetime | None = None) 
         "today": today,
         "spaces": spaces,
         "candidates": candidates[:MAX_CANDIDATES],
+    }
+
+
+def space_detail(store, student_id: str, subject_id: str) -> dict | None:
+    """One space for the assistant to read: its notes, every point's level and its threads. None when it is not theirs."""
+    subject = store.subject(subject_id, student_id)
+    if subject is None:
+        return None
+    points = subject_knowledge_mastery(store, student_id, subject_id) or []
+    # Weakest first, so trimming to fit drops what is already mastered.
+    points = sorted(points, key=lambda point: (_MASTERY_RANK[point["level"]], point["sort_order"], point["name"]))
+    return {
+        "space": {"id": subject.id, "name": subject.name, "goal": subject.goal or "", "deadline": subject.deadline,
+                  "main_conversation_id": subject.main_conversation_id},
+        "memory_md": store.space_memory_entries(student_id, subject_id),
+        "threads": [{"conversation_id": item.id, "title": item.title,
+                     "status": item.thread_status or "open", "when": relative_time(item.updated_at)}
+                    for item in store.threads(subject_id, student_id) or []],
+        "points": [{"name": point["name"], "level": point["level"]} for point in points],
     }
 
 

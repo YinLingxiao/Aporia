@@ -62,6 +62,7 @@ async function setup(t, { lang = "zh", narrow = false, rejectPanelWrite = false,
     "@/components/LanguageProvider": { useI18n: () => i18n },
     "@/hooks/useSkillWrites": { useSkillWrites: noop },
     "@/hooks/useChat": { useChat: () => chat },
+    "@/hooks/useSchedules": { useSchedules: () => ({ items: [], refresh: noop, unread: false }) },
     "@/hooks/useUploads": { uploadQueue: { watch: () => noop } },
     "@/lib/api/ai-config": { getAIConfig: async () => ({ configured: true }) },
     "@/lib/config": { DATA_SOURCE: "api", API_BASE_URL: "http://knowgap.test" },
@@ -83,7 +84,8 @@ async function setup(t, { lang = "zh", narrow = false, rejectPanelWrite = false,
     "./MessageList": { MessageList: ({ conversationId, conversationSubjectId }) =>
       h("output", { "data-conversation": conversationId, "data-space": conversationSubjectId }) },
     "../agenda/AgendaPage": { AgendaPage: () => h("section", { name: "agenda" }) },
-    "../MaterialLibrary": { MaterialLibrary: ({ unassigned }) => h("section", { name: unassigned ? "materials" : "space-materials" }) },
+    "./Composer": { COMPOSER_ID: "chat-input", Composer: empty, ComposerCovered: React.createContext(false) },
+    "../pages/ResourceLibrary": { ResourceLibrary: ({ unassigned }) => h("section", { name: unassigned ? "materials" : "space-materials" }) },
     "./MemoryDrawer": { MemoryDrawer: ({ onClose }) =>
       h("button", { type: "button", onClick: onClose }, "Close test drawer") },
   };

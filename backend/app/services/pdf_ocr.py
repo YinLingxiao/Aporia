@@ -5,6 +5,7 @@
 
 import asyncio
 import base64
+import hashlib
 import io
 import re
 import threading
@@ -128,18 +129,31 @@ async def _ocr_page(png: bytes, config, transport: httpx.AsyncBaseTransport | No
     return _clean(content)
 
 
-async def ocr_pdf(data: bytes, service_models, *, transport: httpx.AsyncBaseTransport | None = None) -> Reading:
-    """返回识别结果；没配置识图模型、或一页都没识别出来时抛 ProviderError（带可读原因）。"""
+def picture_key(model: str, data: bytes) -> str:
+    """换了识图模型后，同一张图要重新识别。"""
+    return f"{model}/{hashlib.sha1(data).hexdigest()}"
+
+
+async def ocr_pdf(data: bytes, service_models, *, transport: httpx.AsyncBaseTransport | None = None,
+                  known: dict[str, str] | None = None) -> Reading:
+    """返回识别结果；没配置识图模型、或一页都没识别出来时抛 ProviderError（带可读原因）。
+
+    known 是同一份文件以前识别过的页，不再重复调用。
+    """
     config = service_models.vision_config(service_models.config())
     if not config.configured:
         raise ProviderError(503, "这份 PDF 是扫描图片。到「设置 → 模型」配置一个多模态识图模型后，就能识别里面的文字；也可以换成带文字层的版本。")
     images, total = await asyncio.to_thread(render_pages, data)
     gate = asyncio.Semaphore(OCR_CONCURRENCY)
 
+    read: dict[str, str] = {}
+
     async def one(number: int, png: bytes):
+        key = picture_key(config.model, png)
         async with gate:
             try:
-                return number, await _ocr_page(png, config, transport), None
+                read[key] = known[key] if known and key in known else await _ocr_page(png, config, transport)
+                return number, read[key], None
             except ProviderError as exc:
                 return number, "", exc.detail
 
@@ -157,4 +171,4 @@ async def ocr_pdf(data: bytes, service_models, *, transport: httpx.AsyncBaseTran
     blank = [number for number, text, reason in results if not text.strip() and not reason]
     if blank:
         notes.append("第 " + "、".join(map(str, blank)) + " 页没有识别到文字。")
-    return Reading(pages, notes, extra={number: text for number, text in pages})
+    return Reading(pages, notes, extra={number: text for number, text in pages}, pictures=read)

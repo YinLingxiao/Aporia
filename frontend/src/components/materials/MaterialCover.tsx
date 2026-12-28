@@ -6,15 +6,18 @@ import styles from "./MaterialCover.module.css";
 
 type Cover = { image: string | null; text: string };
 
-// 资料上传后内容不变：同一次打开里每份只取一次，来回切筛选不闪
+// 同一次打开里每个版本只取一次，来回切筛选不闪
 const loaded = new Map<string, Cover>();
 
 /** 资料卡片的封面：PDF 显示首页，其他格式显示开头几行字；滚到眼前才去取，取不到就用类型图标。 */
-export function MaterialCover({ id, client, fallback }: {
+export function MaterialCover({ id: materialId, version, client, fallback }: {
   id: string;
+  /** 内容变了就换（如写回后文件大小变化） */
+  version: number;
   client: Pick<ReturnType<typeof createMaterialClient>, "cover">;
   fallback: ReactNode;
 }) {
+  const id = `${materialId}:${version}`;
   const ref = useRef<HTMLDivElement>(null);
   const [cover, setCover] = useState<Cover | null>(() => loaded.get(id) ?? null);
 
@@ -25,7 +28,7 @@ export function MaterialCover({ id, client, fallback }: {
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
       observer.disconnect();
-      client.cover(id).then((next) => {
+      client.cover(materialId).then((next) => {
         loaded.set(id, next);
         if (live) setCover(next);
       }).catch(() => undefined);
@@ -35,7 +38,7 @@ export function MaterialCover({ id, client, fallback }: {
       live = false;
       observer.disconnect();
     };
-  }, [client, cover, id]);
+  }, [client, cover, id, materialId]);
 
   return (
     <div ref={ref} className={styles.cover} aria-hidden>

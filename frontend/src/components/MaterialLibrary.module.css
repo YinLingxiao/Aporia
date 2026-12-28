@@ -103,6 +103,12 @@
   color: var(--text);
 }
 
+.titleGroup {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;

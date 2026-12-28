@@ -18,6 +18,8 @@ const { attachZoom } = require("./zoom");
 const { resetLegacyData } = require("./dataReset");
 const { createUpdater, UPDATE_DEFAULTS, normalizeUpdateSettings, validateUpdatePatch } = require("./updater");
 const { resolveDataDir } = require("./dataLocation");
+const { createLocalFiles } = require("./localFiles");
+const { savePdf } = require("./pdf");
 
 // 数据放在安装时选的文件夹（默认 D 盘），必须在任何地方读 userData 之前定下来，旧位置的数据会在这里搬过去
 const dataLocation = resolveDataDir({ app, fs, path });
@@ -240,6 +242,21 @@ function trustedDesktopSender(event) {
   if (!windows.some((win) => win.webContents === event.sender) || event.senderFrame !== event.sender.mainFrame) return false;
   try { return Boolean(appOrigin && new URL(event.senderFrame.url).origin === appOrigin); } catch { return false; }
 }
+
+function setupLocalFiles() {
+  createLocalFiles({
+    fs, path, dir: app.getPath("userData"), log: console.warn,
+    request: async (method, apiPath, body) => {
+      const response = await fetch(`${appOrigin}${apiPath}`, { method, body, signal: AbortSignal.timeout(120_000) });
+      return { status: response.status, data: Buffer.from(await response.arrayBuffer()) };
+    },
+  }).register(ipcMain, trustedDesktopSender);
+}
+
+ipcMain.handle("pdf:save", (event, name) => {
+  if (!trustedDesktopSender(event)) throw new Error("导出请求无效。");
+  return savePdf({ fs, path, dialog, window: BrowserWindow.fromWebContents(event.sender), folder: app.getPath("documents"), name });
+});
 
 function setupUpdater() {
   updater = createUpdater({
@@ -713,6 +730,7 @@ if (!app.requestSingleInstanceLock()) {
     loadSettings();
     applyLoginItem();
     createTray();
+    setupLocalFiles();
     setupUpdater();
     return open();
   }).catch((error) => {

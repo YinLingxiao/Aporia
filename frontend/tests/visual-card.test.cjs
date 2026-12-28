@@ -311,6 +311,7 @@ test('reduced motion is applied initially and kept in sync through the bridge', 
   assert.ok(html.startsWith('<!doctype html><html data-motion="reduced">'));
   assert.ok(html.includes(':root[data-motion=reduced] *'));
   assert.ok(html.includes('@media (prefers-reduced-motion:reduce)'));
+  assert.match(html, /html\{[^}]*print-color-adjust:exact/, '导出 PDF 时箭头的线和底色不能丢');
 
   const ctx = runBridge(true);
   const message = (motionReduced) => ctx.listeners['win:message']({

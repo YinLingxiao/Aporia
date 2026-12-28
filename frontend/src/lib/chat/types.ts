@@ -1,5 +1,6 @@
 /** 自由对话的视图模型；接口字段映射见 ./api.ts */
 import type { SourceReference } from "@/lib/types";
+import type { PageRef } from "./pages";
 import type { LearningPlan, PlanChange } from "./plan";
 
 export type MessageStatus = "complete" | "streaming" | "failed" | "cancelled";
@@ -451,6 +452,10 @@ export interface ChatMessage {
   /** 模型返回的思考过程（服务商不提供时为空）；只用于展示，不会再发给模型 */
   reasoning?: string;
   files?: GeneratedFile[];
+  /** 这条回复生成或改过的页面，一页一项 */
+  pages?: PageRef[];
+  /** 模型正在写这个工具的参数（整页内容、整份文件），还没开始执行；只在流式期间有 */
+  writingTool?: string | null;
   toolCalls: ToolCallView[];
   toolContextSummary?: string;
   pendingApproval: ToolApproval | null;
@@ -491,6 +496,20 @@ export interface GeneratedFile {
   name: string;
   kind: string;
   size: number;
+  /** 改自哪份上传的资料；AI 新建的文件没有 */
+  rootId?: string;
+  /** 相对原文件的逐条改动 */
+  changes?: FileChange[];
+  /** 一共改了几处；改动很多时 changes 只列前面的 */
+  changeCount?: number;
+  /** 修改时没能保留的内容（图表、形状……），有的话不能写回原文件 */
+  lost?: string[];
+}
+
+export interface FileChange {
+  label: string;
+  before: string;
+  after: string;
 }
 
 export interface ToolCallView {
@@ -520,6 +539,8 @@ export interface SystemEvent {
   type: string;
   reportIds: string[];
   threadIds: string[];
+  /** 定时任务的名字 */
+  title?: string | null;
 }
 
 export interface MessageAnchor {
@@ -588,6 +609,8 @@ export type StreamEvent =
   | { type: "delta"; text: string }
   | { type: "reasoning"; text: string }
   | { type: "file"; file: GeneratedFile }
+  | { type: "page"; page: PageRef }
+  | { type: "tool_writing"; name: string }
   | { type: "done"; message: ChatMessage | null; discardedIds?: string[] }
   | { type: "cancelled"; message: ChatMessage | null; discardedIds?: string[] }
   | { type: "error"; detail: string; statusCode: number; message: ChatMessage | null; discardedIds?: string[] }

@@ -18,7 +18,7 @@ from app.agents.llm import ProviderError
 from app.services.office_readers import (
     Reading, _RT_SLIDE, _ole, _persist_directory, _ppt_slide_containers, _records, docx_pictures,
 )
-from app.services.pdf_ocr import OCR_CONCURRENCY, RENDER_EDGE, _ocr_page
+from app.services.pdf_ocr import OCR_CONCURRENCY, RENDER_EDGE, _ocr_page, picture_key
 
 MAX_PICTURES = 24            # 一份课件最多识别的图片数，控制上传耗时和调用量
 MIN_EDGE = 80                # 短边小于它的是图标、项目符号
@@ -45,6 +45,7 @@ _BLIP_JPEG, _BLIP_PNG, _BLIP_DIB, _BLIP_JPEG_CMYK = 0xF01D, 0xF01E, 0xF01F, 0xF0
 class Picture:
     slide: int
     data: bytes
+    key: str = ''
 
 
 @dataclass
@@ -189,6 +190,17 @@ def _ppt_raw(data: bytes) -> list[tuple[int, bytes]]:
 
 # ------------------------------------------------------------------ 过滤与缩放
 
+def _size(raw: bytes) -> tuple[bytes, int, int] | None:
+    """只看图片头里的尺寸，不解码：判断有没有要识别的图片时用，比转换快得多。"""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            return b'', *image.size
+    except Exception:  # noqa: BLE001 - 矢量图、损坏的图
+        return None
+
+
 def _to_png(raw: bytes) -> tuple[bytes, int, int] | None:
     from PIL import Image
 
@@ -214,7 +226,11 @@ def _to_png(raw: bytes) -> tuple[bytes, int, int] | None:
     return buffer.getvalue(), width, height
 
 
-def collect_pictures(kind: str, data: bytes) -> Collected:
+def collect_pictures(kind: str, data: bytes, *, convert: bool = True, model: str = '', known=()) -> Collected:
+    """convert=False 只数有几张要识别的图片，不做解码和缩放（一份 24 张图的课件，转换要好几秒）。
+
+    known 里的图片以前识别过，同样不用转换。
+    """
     if kind == 'docx':
         # 旧版 .doc 的图片不在这里读；.docx 按「节」标号
         raw = docx_pictures(data) if data.startswith(b'PK') else []
@@ -230,7 +246,8 @@ def collect_pictures(kind: str, data: bytes) -> Collected:
         if len(slides_of[digest]) > DECORATION_SLIDES or (number, digest) in taken:
             result.decorative += 1
             continue
-        converted = _to_png(blob)
+        key = picture_key(model, blob)
+        converted = _to_png(blob) if convert and key not in known else _size(blob)
         if converted is None:
             result.unsupported += 1
             continue
@@ -242,13 +259,13 @@ def collect_pictures(kind: str, data: bytes) -> Collected:
             result.over_limit += 1
             continue
         taken.add((number, digest))
-        result.pictures.append(Picture(number, png))
+        result.pictures.append(Picture(number, png, key))
     return result
 
 
 # ------------------------------------------------------------------ 识图并回
 
-def _drop_old_notes(notes: list[str]) -> list[str]:
+def without_picture_notes(notes: list[str]) -> list[str]:
     return [note for note in notes if '图片里的文字没有读取' not in note and '图片、图表里的文字没有读取' not in note]
 
 
@@ -260,20 +277,22 @@ def _numbers(values) -> str:
 async def add_picture_text(kind: str, data: bytes, reading: Reading, service_models, *,
                            transport: httpx.AsyncBaseTransport | None = None) -> Reading:
     """返回并入图片文字后的 Reading；没有图片或识图不可用时返回带说明的原内容，不抛错。"""
-    found = await asyncio.to_thread(collect_pictures, kind, data)
+    config = service_models.vision_config(service_models.config())
+    known = reading.pictures
+    # 没有识图模型时只数图片、写说明，不白白转换
+    found = await asyncio.to_thread(collect_pictures, kind, data, convert=config.configured, model=config.model or '', known=known)
     word = kind == 'docx'
     source, unit, prompt = ('文档', '节', DOC_PROMPT) if word else ('课件', '页', SLIDE_PROMPT)
     if not found.pictures:
         if found.unsupported:
-            notes = _drop_old_notes(reading.notes) + [f'{source}里有 {found.unsupported} 张矢量图（EMF/WMF）没有识别，图里的文字没有读取。']
+            notes = without_picture_notes(reading.notes) + [f'{source}里有 {found.unsupported} 张矢量图（EMF/WMF）没有识别，图里的文字没有读取。']
             return Reading(reading.pages, notes)
         if word and found.total:
             # 只有图标、分隔线这类装饰图：说明不再写「图片没有读取」
-            return Reading(reading.pages, _drop_old_notes(reading.notes), extra=reading.extra)
+            return Reading(reading.pages, without_picture_notes(reading.notes), extra=reading.extra)
         return reading
-    config = service_models.vision_config(service_models.config())
     if not config.configured:
-        notes = _drop_old_notes(reading.notes) + [
+        notes = without_picture_notes(reading.notes) + [
             f'{source}里有 {len(found.pictures)} 张内容图片，图片里的文字没有读取。'
             '到「设置 → 模型接入」配置一个多模态识图模型后重新上传，就能识别。']
         return Reading(reading.pages, notes)
@@ -281,12 +300,18 @@ async def add_picture_text(kind: str, data: bytes, reading: Reading, service_mod
     gate = asyncio.Semaphore(OCR_CONCURRENCY)
     deadline = time.monotonic() + DEADLINE_SECONDS
 
+    read: dict[str, str] = {}
+
     async def one(picture: Picture):
+        if picture.key in known:
+            read[picture.key] = known[picture.key]
+            return picture.slide, read[picture.key], ''
         async with gate:
             if time.monotonic() > deadline:
                 return picture.slide, '', '超时'
             try:
-                return picture.slide, await _ocr_page(picture.data, config, transport, prompt), ''
+                read[picture.key] = await _ocr_page(picture.data, config, transport, prompt)
+                return picture.slide, read[picture.key], ''
             except ProviderError as exc:
                 return picture.slide, '', exc.detail
 
@@ -310,7 +335,7 @@ async def add_picture_text(kind: str, data: bytes, reading: Reading, service_mod
             body = (body + '\n\n' if body.strip() else '') + addition
         pages.append((number, body))
 
-    notes = _drop_old_notes(reading.notes)
+    notes = without_picture_notes(reading.notes)
     if by_slide:
         notes.append(f'第 {_numbers(by_slide)} {unit}的图片由识图模型识别，可能有错字、漏字，示意图和公式请对照原件。')
     if failed:
@@ -321,4 +346,4 @@ async def add_picture_text(kind: str, data: bytes, reading: Reading, service_mod
         notes.append(f'有 {found.unsupported} 张矢量图（EMF/WMF）没有识别。')
     if not by_slide and not failed:
         notes.append(f'{source}里的图片没有识别到文字或有效信息。')
-    return Reading(pages, notes, extra={**reading.extra, **added})
+    return Reading(pages, notes, extra={**reading.extra, **added}, pictures=read)

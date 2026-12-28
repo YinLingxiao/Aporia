@@ -7,8 +7,9 @@ const path = require('node:path');
 const ts = require('typescript');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'knowgap-adapter-'));
 fs.mkdirSync(path.join(temporary, 'lib/api'), { recursive: true });
+fs.mkdirSync(path.join(temporary, 'lib/materials'), { recursive: true });
 const compiled = [];
-for (const relative of ['lib/config.ts', 'lib/api/errors.ts', 'lib/api/http-client.ts', 'lib/api/material-client.ts']) {
+for (const relative of ['lib/config.ts', 'lib/api/errors.ts', 'lib/api/http-client.ts', 'lib/materials/localFiles.ts', 'lib/api/material-client.ts']) {
   const output = path.join(temporary, relative.replace(/\.ts$/, '.js'));
   fs.writeFileSync(output, ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src', relative), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -22,6 +23,7 @@ after(() => {
   global.fetch = originalFetch;
   for (const output of compiled) fs.unlinkSync(output);
   fs.rmdirSync(path.join(temporary, 'lib/api'));
+  fs.rmdirSync(path.join(temporary, 'lib/materials'));
   fs.rmdirSync(path.join(temporary, 'lib'));
   fs.rmdirSync(temporary);
 });

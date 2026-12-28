@@ -1,0 +1,279 @@
+/* 侧栏列表：和对话、空间列表同一套尺寸，只是多一行时间 */
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  margin: 0;
+  padding-left: 8px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.count {
+  font-size: var(--text-2xs);
+  font-weight: 400;
+}
+
+.intro {
+  margin: 0;
+  padding: 2px 8px 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  position: relative;
+  border-radius: var(--radius-sm);
+}
+
+.item:hover,
+.item:focus-within {
+  background: var(--bg-hover);
+}
+
+.open {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: inherit;
+  text-align: left;
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.title > span:first-of-type,
+.status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.item:hover .title {
+  color: var(--text);
+}
+
+.status {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.off .title {
+  color: var(--text-tertiary);
+}
+
+.warn {
+  color: var(--red);
+}
+
+.dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.tools {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: flex;
+  gap: 1px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition: opacity var(--t-hover) var(--ease-out);
+}
+
+.item:hover .tools,
+.item:focus-within .tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.item:hover:has(.tools) .open,
+.item:focus-within:has(.tools) .open {
+  padding-right: 58px;
+}
+
+.tools button {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  color: var(--text-tertiary);
+}
+
+.tools button:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+@media (hover: none) {
+  .tools {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .item:has(.tools) .open {
+    padding-right: 58px;
+  }
+}
+
+/* 编辑窗口：外框沿用新建空间的弹窗 */
+.note {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.nameRow {
+  padding-left: 11px;
+}
+
+.when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.repeats {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius);
+  background: var(--bg-hover);
+}
+
+.repeat {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.repeat:hover {
+  color: var(--text);
+}
+
+.repeat.chosen {
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.time {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.time:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.day {
+  min-width: 32px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.day:hover {
+  background: var(--bg-hover);
+}
+
+.day.chosen {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.hint {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.link {
+  margin-left: 6px;
+  color: var(--accent);
+  font-size: inherit;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.asking {
+  align-items: center;
+}
+
+.asking > span {
+  flex: 1;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.remove {
+  height: 32px;
+  margin-right: auto;
+  color: var(--red);
+  font-size: var(--text-sm);
+}
+
+.remove:hover {
+  text-decoration: underline;
+}
+
+.danger,
+.danger:hover:not(:disabled) {
+  background: var(--red);
+  color: #fff;
+}

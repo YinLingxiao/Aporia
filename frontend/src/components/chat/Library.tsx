@@ -13,6 +13,7 @@ import { DOCUMENT_EXTENSIONS } from "@/lib/chat/attachments";
 import type { Subject } from "@/lib/chat/types";
 import { cx } from "@/lib/cx";
 import { localeOf, type Language } from "@/lib/i18n";
+import { usePollWhile } from "@/lib/materials/recognition";
 import { sizeText, splitName, type UploadEvent } from "@/lib/materials/uploads";
 import type { CourseMaterial, MaterialFolder } from "@/lib/types";
 import { useI18n } from "@/components/LanguageProvider";
@@ -67,6 +68,7 @@ function sizeLabel(
   category: Category,
   tr: (text: string, vars?: Record<string, string | number>) => string,
 ): string {
+  if (item.recognizing) return tr("图片识别中");
   return item.pageCount > 0 ? tr(UNIT_TEMPLATE[category], { count: item.pageCount }) : "—";
 }
 
@@ -147,6 +149,8 @@ export function Library({ subjectId, subjects, notesChars, onOpenNotes, onAttach
       setLoaded(true);
     }
   }, [client, subjectId]);
+
+  usePollWhile(items.some((item) => item.recognizing), refresh);
 
   const helpers = useMaterialFolders(client, subjectId, {
     onChanged: async () => {
