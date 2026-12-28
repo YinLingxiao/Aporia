@@ -41,7 +41,7 @@ test("write back replaces the original, keeps a backup, updates the library and 
   const box = setup(t);
   assert.equal(await box.local.link(box.target, "m1"), true);
   box.edit("f1", "改过", ["原文"]);
-  assert.deepEqual(await box.local.status("f1"), { state: "ready", path: fs.realpathSync(box.target) });
+  assert.deepEqual(await box.local.status("f1"), { state: "ready", path: fs.realpathSync.native(box.target) });
   assert.equal((await box.local.writeBack("f1")).state, "written");
   assert.equal(box.disk(), "改过");
   assert.equal(box.material.data.toString(), "改过");
@@ -147,7 +147,7 @@ test("a rename refused by the system leaves the original untouched and asks to c
   box.edit("f1", "改过", ["原文"]);
   let tries = 0;
   const blocked = box.make({ promises: { ...fs.promises, rename: async (from, to) => {
-    if (to === fs.realpathSync(box.target)) { tries += 1; throw Object.assign(new Error("locked"), { code: "EPERM" }); }
+    if (to === fs.realpathSync.native(box.target)) { tries += 1; throw Object.assign(new Error("locked"), { code: "EPERM" }); }
     return fs.promises.rename(from, to);
   } } });
   assert.equal((await blocked.writeBack("f1")).state, "busy");
