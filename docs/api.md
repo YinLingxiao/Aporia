@@ -66,8 +66,45 @@ type Problem = {
 | POST | `/api/conversations/{conversation_id}/messages/{message_id}/study-suggestions/{suggestion_id}/schedule` | `StudySuggestion[]`（更新后的完整数组） |
 
 - `GET /api/conversations` 与 `recent_conversations` 不包含助理对话；删除或移动到学习空间返回 `409`；GET、发消息、停止、重新生成、切换模型沿用对话接口。
-- 助理对话工具为显式白名单：`learning_overview`、`suggest_study`、`agenda_list`、`agenda_add`、`agenda_update`、`session_search`、`memory`；传 `mode` 不放宽；其他角色不提供 `learning_overview`、`suggest_study`。
+- 助理对话工具为显式白名单：`learning_overview`、`suggest_study`、`agenda_list`、`agenda_add`、`agenda_update`、`session_search`、`memory`、`web_search`、`web_fetch`、`create_page`、`edit_page`、`read_page`、`schedule_list`、`schedule_create`、`schedule_update`；传 `mode` 不放宽；其他角色不提供 `learning_overview`、`suggest_study` 和三个定时任务工具。
+- 助理的 `web_fetch` 只能打开本轮 `web_search` 搜到的、或用户自己发来的链接，其余返回失败：它带着全部空间的学情和记忆，不能让网页内容指使它访问任意网址。
 - 回复消息新增 `study_suggestions`（默认 `[]`）。`schedule` 接口请求体为 `{"scheduled_date": "YYYY-MM-DD"}`；仅 `status == "complete"` 的回复可操作（否则 `409`），重复点击幂等只创建一个任务，不存在或跨学生/跨对话返回 `404`，早于今天返回 `422`，原学习空间已删除则任务不带 `subject_id`。该知识点或误区已有未完成任务时直接关联那条任务，不重复创建；对应任务被删除或取消后，`task_id` 返回 `null`，可以重新加入。
+
+## 定时任务
+
+到了用户定的时间，助理在后台运行一轮。`Schedule` 含 `id`、`title`、`task`、`repeat`（`once` / `daily` / `weekly`）、`time`（`HH:MM`）、`date`（只有 `once` 有）、`weekdays`（只有 `weekly` 有，1 是周一）、`enabled`、`next_run_at` 和 `last_run`。时间都是电脑的本地时间，不带时区。
+
+| 方法 | 路径 | 成功响应 |
+| --- | --- | --- |
+| GET | `/api/schedules` | `Schedule[]`，先跑的在前 |
+| POST | `/api/schedules` | 201 `Schedule`；`title` 省略时从 `task` 里截 |
+| PATCH | `/api/schedules/{schedule_id}` | `Schedule`；只传要改的字段，`enabled` 停下或恢复 |
+| DELETE | `/api/schedules/{schedule_id}` | 204；说过的话留在助理对话里 |
+| POST | `/api/schedules/{schedule_id}/run` | `Schedule`；马上跑一次，助理正在回话就先排着 |
+| POST | `/api/schedules/seen` | 204；跑过的都算看过了 |
+
+- `last_run` 含 `state`（`pending` 等着跑、`running`、`done`、`silent` 看过了没什么要说、`failed`、`missed` 错过、`stopped`）、`planned_at`、`finished_at`、`error`、`message_id`、`manual`、`seen` 和 `excerpt`（没看过时的开头一段，用于系统通知）。
+- 内容或时间不合适（空内容、时间已过、每周没选日子、同时开着超过 20 个）返回 `422` 和原因；不存在或属于其他用户返回 `404`。
+- 助理用 `schedule_create` / `schedule_update` 写进任务的链接，只能是用户发来的、搜到的，或任务里原本就有的：到点时任务里的链接算用户给的，可以直接打开。
+- 这一轮的用户消息是隐藏的，`system_event.type == "scheduled_task"`，带 `schedule_id`、`title`、`planned_at`；它的回复不能重新生成（`409`）。
+
+## 页面
+
+AI 写的、能反复打开看的 Markdown 内容。`Page` 含 `id`、`title`、`content`、`subject_id`、`conversation_id`（对话已删除为 `null`）、`seq`（读到的版本）、`current_seq`（现在用的版本）和 `versions`（新的在前，每项 `seq`、`note`、`message_id`、`created_at`）。
+
+| 方法 | 路径 | 成功响应 |
+| --- | --- | --- |
+| GET | `/api/pages` | 页面摘要数组，用 `excerpt`（开头一段）代替 `content` 和 `versions` |
+| GET | `/api/pages/{page_id}?seq=` | `Page`；不带 `seq` 是现在用的版本 |
+| PATCH | `/api/pages/{page_id}` | `{"title": "…"}` 改名，返回 `Page` |
+| POST | `/api/pages/{page_id}/version` | `{"seq": 2}` 换到这一版，返回 `Page`；后面的版本保留到下一次修改 |
+| POST | `/api/pages/{page_id}/conversation` | `{"conversation_id": "…"}`；原对话已删除时接到学习空间的主线，没有空间就新开一段 |
+| GET | `/api/pages/{page_id}/export/{docx\|md}?seq=` | 文件；PDF 由界面排版后导出，没有接口 |
+| DELETE | `/api/pages/{page_id}` | 204 |
+
+- 发消息和排队消息可以带 `page_id`（说话时正开着的页面），那一轮模型会拿到它的当前内容。
+- 流式回复新增两个事件：`tool_writing {name}`（开始写页面或文件，参数还在生成）和 `page {id,title,action,changes,excerpt}`（`action` 为 `created` 或 `edited`）；回复消息相应带 `pages`。
+- 不存在或属于其他学生的页面、版本返回 `404`。
 
 ## 技能（自定义 Skill）
 

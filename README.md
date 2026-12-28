@@ -4,7 +4,7 @@
 
 # Aporia · 知隙
 
-**本地优先的 AI 个人学习工作台：把课程资料、拆解对话、证据记忆、间隔复习与日程闭环在一起。**
+**本地优先的 AI 个人学习工作台：把课程资料、拆解对话、证据记忆、间隔复习与日程闭环在一起，还有一位了解你学习进展的私人助理。**
 
 <sub>原名 KnowGap，现已正式更名为 <b>Aporia · 知隙</b>（取自古希腊哲学词 <i>aporia</i>——真正理解开始前的「困惑之隙」）。</sub>
 
@@ -86,20 +86,39 @@
 
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+
+### 💬 了解你进展的私人助理
+
+- **看得到全局**：能读各学习空间的进展、日程和以前的对话，直接告诉你该先学什么、为什么，建议可以一键加进日程。
+- **按你定的时间来**：定时任务的时间和内容都由你定，到点只看、只说，不改你的日程；你没定，它就不会主动打扰。
+
+</td>
+<td width="50%" valign="top">
+
+### 📑 能反复看、能接着改的成果
+
+- **单独的页面**：提纲、计划、对照表写成页面，边聊边改，可撤销、可换回旧版，可导出 PDF / Word / Markdown。
+- **改完写回原文件**：AI 改你上传的 Word、PPT、Excel、文本或代码时逐处列出改动，桌面端确认后可写回电脑上的原文件，自动备份、可撤销。
+
+</td>
+</tr>
 </table>
 
 ---
 
 ## 功能全景
 
-### 1. 双模式工作台：对话首页 & 学习首页
+### 1. 三个入口：对话、学习与助理
 
-侧栏顶部可在 **「对话」** 与 **「学习」** 两种模式间一键切换：
+侧栏顶部可在 **「对话」**、**「学习」** 与 **「助理」** 之间一键切换：
 
-- **对话模式首页**：输入框下面是一行上手清单和「今天」：到期的待办，以及接着上次学的入口。
-- **学习模式首页**：展示学习空间数量、近 182 天活跃天数、累计学习消息、已掌握知识点统计，以及 26 周学习活跃热力图与最近空间卡片；侧栏下方直接展开各空间的主线与支线列表。
+- **对话**：随时提问、讲题、处理文件。首页输入框下面是一行上手清单和「今天」：到期的待办，以及接着上次学的入口。
+- **学习**：按课程或专题建立学习空间，系统地学。首页展示学习空间数量、近一年活跃天数、累计学习消息、已掌握知识点统计，以及近一年的学习活跃热力图与最近空间卡片；侧栏下方直接展开各空间的主线与支线列表。
+- **助理**：用气泡聊天，帮你看学情、排日程、查消息，详见[第 3 节](#3-助理学习建议联网搜索与定时任务)。
 
-<img src="docs/screenshots/learn-home.png" alt="学习模式首页：四项学习统计、26 周学习热力图、最近的学习空间与侧栏空间支线树" width="840" />
+<img src="docs/screenshots/learn-home.png" alt="学习模式首页：四项学习统计、近一年学习热力图、最近的学习空间与侧栏空间支线树" width="840" />
 
 ---
 
@@ -127,17 +146,33 @@
 
 ---
 
-### 3. 边讲边推进、交互学习微件与划词「小窗提问」
+### 3. 助理：学习建议、联网搜索与定时任务
+
+助理是独立于对话和学习空间的一段长期聊天，像发消息一样简短回复：
+
+- **分析学情、给建议**：结合各空间的掌握情况、复习到期项和日程，说清先学什么、依据是什么；建议以卡片给出，可一键加进日程。
+- **打理日程**：你开口，它就加任务、改期或标记完成；你没开口，它只提议，不动你的日程。
+- **联网搜索**：考试报名、学校通知这类会变的事，先查再答，参考过的网页列在回复下面。
+- **收文件和图片**：可以直接发资料让它看、让它整理成页面。
+- **定时任务**：在侧栏新建，或直接说「每天早上八点看看我今天先做什么」。到点它看一遍日程和学情，把要紧的说给你并弹系统通知；这一轮只看不改，可随时停下、改时间或立刻运行，错过的当天补上。应用开着或缩在托盘里时才会运行。
+
+讲题、推导和批改不在助理里展开，它会请你去「对话」或对应的学习空间。
+
+<img src="docs/screenshots/assistant.png" alt="助理：带依据的学习建议卡片、刚建好的定时任务与侧栏定时任务列表" width="840" />
+
+---
+
+### 4. 边讲边推进、交互学习微件与划词「小窗提问」
 
 - **统一流式交互微件**：对话正文中内联编译渲染 `knowgap-widget` 原生交互卡片与 `knowgap-visual` 沙盒 HTML/SVG 交互图示，覆盖分步推演器（`step_simulator`）、多维概念对比矩阵（`comparison_matrix`）、随堂微测（`micro_quiz`）、本地代码实验台（`code_playground`）、图像批注（`image_annotator`）、电路网表核对（`circuit_netlist`）、错因回溯卡（`gap`）与空间大纲卡（`space_outline`）。
-- **学习计划进度条**：输入框上方实时显示 1–8 步进度，待答环节锁定在「等你回答」。
+- **学习清单**：学习空间里的学习计划（1–8 步）一直展开显示，学完一项勾一项，待答环节锁定在「等你回答」；AI 处理较复杂的事情时，也会列出实时更新的任务清单。
 - **划词工具栏 & 小窗提问**：在任意助手回复中划选文字，可将其直接引用进主输入框、一键请 AI 举通俗例子、摘录到空间 Pages 笔记，或唤起轻量化气泡「小窗提问」进行独立多轮追问。
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/screenshots/learning-plan.png" alt="学习计划停在等你回答与内联概念对比矩阵微件" />
-<p align="center"><sub>内联概念对比矩阵微件与底部「等你回答（1/4）」学习计划条</sub></p>
+<img src="docs/screenshots/learning-plan.png" alt="学习清单停在等你回答与内联概念对比矩阵微件" />
+<p align="center"><sub>内联概念对比矩阵微件，下方的学习清单停在第 2 步，等你写出判断理由</sub></p>
 </td>
 <td width="50%" valign="top">
 <img src="docs/screenshots/aside-popover.png" alt="划选回复文字后弹出的小窗提问气泡" />
@@ -148,7 +183,7 @@
 
 ---
 
-### 4. 考前复盘：考前一页纸 & 知识迷雾拓扑图
+### 5. 考前复盘：考前一页纸 & 知识迷雾拓扑图
 
 两个面板均基于学习空间里的真实记录即时聚合，不凭空编造题库：
 
@@ -170,9 +205,9 @@
 
 ---
 
-### 5. 日程管理与间隔复习提醒
+### 6. 日程管理与间隔复习提醒
 
-- **多视图管理**：提供「待办」「今天」「预览（按天分组）」「周历（时间轴拖拽排期 + 全天任务 + 截止日期旗标）」视图，支持一层子任务与 P1–P4 优先级。
+- **多视图管理**：提供「待办」「今天」「接下来（按天分组）」「周历（时间轴拖拽排期 + 全天任务 + 截止日期旗标）」视图，支持一层子任务与 P1–P4 优先级。
 - **自然语言快录（快捷键 `Q`）**：在任意页面按 `Q` 输入一句话中文（如「明天晚上8点 复习循环队列 #数据结构 p1 45m」），自动解析日期、时间、时长、空间标签与优先级。
 - **AI 拆解排期 & `.ics` 导出**：支持在日程页或对话内让 AI 拆解大目标并确认入库；有开始时间的任务支持定时系统桌面通知提醒，并可导出标准 `.ics` 日历文件（含 `VALARM` 闹钟事件）。
 
@@ -191,9 +226,10 @@
 
 ---
 
-### 6. 资料库、多模态处理与 AI 工具链
+### 7. 资料库、多模态处理与 AI 工具链
 
 - **结构化资料库**：支持在通用资料库或各学习空间内建立最多 5 级自定义文件夹，支持跨空间移动、批量整理、全文词法搜索与删除二次确认；右侧内嵌安全沙盒预览面板，支持 PDF 逐页渲染、Word（`docx-preview`）、PPT（`pptxjs`）、Excel（`xlsx`）与 Markdown 在线预览。
+- **随手引用文件**：输入 `@` 搜资料库，或从「+」菜单选择、把资料拖进输入框。
 - **按页解析与精准引用**：对话中附带课件后，回答会自动带上可点击的 `[空间资料1]` / `[通用资料1]` 页码引用，点开即可直接定位到对应页面与原文片段。
 
 <table>
@@ -209,10 +245,14 @@
 </tr>
 </table>
 
+<img src="docs/screenshots/page-reader.png" alt="单独打开的复习提纲页面：交互图示、对比表格与下方继续修改的输入框" width="840" />
+<p><sub>单独打开的页面：一边看提纲，一边在下面说要改哪里</sub></p>
+
 | 能力模块 | 核心特性与工程约束 |
 | --- | --- |
-| 📄 **多格式课件解析与 OCR** | 支持 `.pdf` / `.docx` / `.doc` / `.pptx` / `.ppt` / `.xlsx` / `.xls` / `.txt` / `.md` / `.csv`（单文件最大 100 MB、200 页/节/幻灯片）；扫描版 PDF（前 12 页）与 PPT/Word 内嵌图片可自动调用视觉模型 OCR 识别；未识别部分会在文件卡片与上下文中如实标明，不编造内容。 |
-| 📝 **AI 直接生成与改写文档** | 内置 `create_document`、`edit_document`、`read_document` 三大工具：AI 可直接输出排版规范（含中文字体、表头样式与公式）的可下载 `.docx` / `.pptx` / `.xlsx` / `.pdf` / `.md`，或在原件基础上另存修改版（不破坏原文件）。 |
+| 📄 **多格式课件解析与 OCR** | 支持 `.pdf` / `.docx` / `.doc` / `.pptx` / `.ppt` / `.xlsx` / `.xls` / `.txt` / `.md` / `.csv` 与常见代码文件（单文件最大 100 MB、200 页/节/幻灯片）；扫描版 PDF（前 12 页）与 PPT/Word 内嵌图片可自动调用视觉模型 OCR 识别（文字先可用，图片在后台识别）；未识别部分会在文件卡片与上下文中如实标明，不编造内容。 |
+| 📝 **AI 直接生成与改写文档** | 内置 `create_document`、`edit_document`、`read_document` 三大工具：AI 可直接输出排版规范（含中文字体、表头样式与公式）的可下载 `.docx` / `.pptx` / `.xlsx` / `.pdf` / `.md`，或修改你上传的 Word / PPT / Excel、文本和代码文件，逐条列出改前改后；桌面端看过后可以一键写回电脑上的原文件，自动备份、可撤销。 |
+| 📑 **能单独打开的页面** | 提纲、计划、对照表这类要反复看的内容，AI 会写成页面：在对话里是一张卡片，点开单独阅读，下面接着说要改哪里；每次修改都能撤销或换回旧版，可导出 PDF / Word / Markdown，并统一收在资料库的「页面」里。 |
 | 💻 **本地代码实验台** | 集成 CodeMirror 6 编辑器，可在本机直接运行 **Python、JavaScript、C、C++**（先经安全规则拦截并在临时目录隔离运行、支持进程树超时强杀）；当本机缺少对应编译器/解释器时自动降级为模型静态检查。 |
 | 🔎 **可溯源联网真题与 SymPy** | 联网检索的题目必须能在原文网页中核对到题干与解析，否则直接丢弃；使用 SimHash 去重；改编数字或设问时，数学表达式放入独立 `python -I` 子进程用 SymPy 验算，绝不在 API 主进程执行模型表达式。 |
 | 🧩 **系统技能 & 安全自定义技能** | 内置 8 项系统文件技能（读/写 PDF、Word、PPT、Excel）与核心教学技能；支持自定义技能按需通过 `load_skill` 加载并保留版本历史；学习者说“以后都这样讲”，AI 会存成做法并照着做，回复下方有提示，可撤销，也可在学习档案里停用；导入社区技能前提供内容预览、校验工具权限声明且**绝不执行任何脚本**。 |
@@ -220,7 +260,7 @@
 
 ---
 
-### 7. 多模型接入、新版设置中心与桌面端体验
+### 8. 多模型接入、新版设置中心与桌面端体验
 
 - **五页重构设置中心**：整合为「外观与通用」「AI 与模型」「学习档案」「账号与数据」「高级」五大分区，支持中英双语切换、浅色/深色（及跟随系统）主题平滑过渡、字号/排版宽度/动效减弱调节。
 - **多服务商与服务分工**：支持配置多个服务商与启用模型列表，自动识别或手动标注能力标签（思考强度、视觉、工具调用）与上下文窗口（默认 256K）；可单独指定**主力逻辑模型**、**视觉识图模型**与**后台记忆模型**，并实时同步默认思考深度。
@@ -238,12 +278,12 @@ Aporia 采用**桌面外壳 + 静态前端 + 本地 FastAPI 核心 + SQLite** �
 flowchart TB
   subgraph Client["桌面端与前端层 (Electron 45 + Next.js 15 / React 19)"]
     EL["Electron 桌面壳<br/>系统托盘 · Alt+Space 全局快问<br/>单实例 · 自动更新 · 数据目录迁移"]
-    UI["Next.js 工作台界面<br/>对话 / 学习双模式 · 日程周历 · 资料库<br/>流式交互微件 · HTML 沙盒图示 · CodeMirror 6 · KaTeX"]
+    UI["Next.js 工作台界面<br/>对话 / 学习 / 助理 · 日程周历 · 资料库<br/>流式交互微件 · HTML 沙盒图示 · CodeMirror 6 · KaTeX"]
     EL --> UI
   end
 
   subgraph API["FastAPI 本地核心服务 (app/main.py)"]
-    ORCH["对话与教学编排 (app/chat)<br/>主线协调 · 并行支线 · 5态学习计划<br/>划词小窗 · 系统/自定义技能 · 提示词管理器"]
+    ORCH["对话与教学编排 (app/chat)<br/>主线协调 · 并行支线 · 5态学习计划<br/>助理与定时任务 · 页面<br/>划词小窗 · 系统/自定义技能 · 提示词管理器"]
     LEARNER["学情与日程引擎 (app/learner & app/agenda)<br/>知识点大纲 · 时间衰减掌握度 · 学习路线<br/>间隔复习 · 分层每日任务 · 周历与 ICS 导出"]
     MEM["分层证据记忆 (app/memory)<br/>逐字原话校验 · 空间 Memory.md · 跨空间晋升<br/>USER/MEMORY 压缩与版本 · 256K 上下文压缩"]
     MULTIMODAL["多模态与工具运行时 (services / vision / sandbox / tools)<br/>多格式解析与 OCR · Office/PDF 生成改写<br/>视觉画框与电路网表 · 代码实验台 · SymPy 验算"]
@@ -265,12 +305,13 @@ flowchart TB
 
   subgraph External["外部能力 (用户自备)"]
     PROVIDERS["模型服务商<br/>DeepSeek / 通义千问 / Kimi / 智谱 / OpenAI /<br/>OpenCode Go / ChatGPT / Google Gemini & Vertex"]
-    SEARCH["可选联网搜索<br/>AnySearch 网页与真题检索"]
+    SEARCH["可选联网搜索<br/>网页搜索与真题检索"]
   end
 
   UI -->|"HTTP / SSE (127.0.0.1)"| ORCH
   UI -->|"HTTP"| LEARNER
   UI -->|"HTTP"| MULTIMODAL
+  ORCH -->|"HTTPS"| SEARCH
   ORCH --> DB
   MEM --> DB
   LEARNER --> DB
@@ -285,15 +326,15 @@ flowchart TB
 
 | 路径 | 职责说明 |
 | --- | --- |
-| `desktop/` | Electron 主进程（`main.js`）、无边框窗口与缩放（`window-chrome.js` / `zoom.js`）、应用内更新（`updater.js`）、数据目录迁移与卸载清理（`dataLocation.js` / `dataReset.js`）、NSIS 安装脚本与打包配置。 |
-| `frontend/` | Next.js 15（App Router 静态导出）+ React 19 前端：双模式侧栏与首页（`LearnHome` / `TodayPanel`）、学习空间与考前复盘（`SubjectPage` / `CheatSheet` / `ConceptGraph`）、流式微件与沙盒图示（`LearningWidget` / `VisualCard`）、日程系统（`agenda/`）、资料库与多格式预览（`MaterialLibrary` / `MaterialPreviewPanel`）、五页设置中心（`settings/`）与中英双语（`lib/i18n/`）。 |
-| `backend/app/chat/` | 对话与协调核心：主线/支线协调（`coordination.py`）、`agent.py`、`service.py`、学习计划状态机（`plan.py`）、考前一页纸（`cheatsheet.py`）、知识迷雾图（`concept_graph.py`）、学情聚合（`insights.py`）、微测与实验台持久化、系统/用户/社区技能体系（`skills/`）。 |
+| `desktop/` | Electron 主进程（`main.js`）、无边框窗口与缩放（`window-chrome.js` / `zoom.js`）、应用内更新（`updater.js`）、写回原文件（`localFiles.js`）、导出 PDF（`pdf.js`）、数据目录迁移与卸载清理（`dataLocation.js` / `dataReset.js`）、NSIS 安装脚本与打包配置。 |
+| `frontend/` | Next.js 15（App Router 静态导出）+ React 19 前端：三入口侧栏与首页（`LearnHome` / `TodayPanel`）、页面与定时任务（`pages/` / `schedules/`）、学习空间与考前复盘（`SubjectPage` / `CheatSheet` / `ConceptGraph`）、流式微件与沙盒图示（`LearningWidget` / `VisualCard`）、日程系统（`agenda/`）、资料库与多格式预览（`MaterialLibrary` / `MaterialPreviewPanel`）、五页设置中心（`settings/`）与中英双语（`lib/i18n/`）。 |
+| `backend/app/chat/` | 对话与协调核心：主线/支线协调（`coordination.py`）、`agent.py`、`service.py`、学习计划状态机（`plan.py`）、考前一页纸（`cheatsheet.py`）、知识迷雾图（`concept_graph.py`）、学情聚合（`insights.py`）、页面（`pages.py`）、助理定时任务（`schedules.py` / `schedule_runner.py`）、微测与实验台持久化、系统/用户/社区技能体系（`skills/`）。 |
 | `backend/app/learner/` | 学情与学习闭环：空间知识点大纲（`outline.py`）、时间衰减掌握度计算（`mastery.py`）、学习路线（`route.py`）、间隔复习调度（`review.py`）、每日分层任务（`daily.py`）。 |
 | `backend/app/memory/` | 分层记忆系统：结构化画像与环境笔记（`curated.py`）、记忆压缩（`compaction.py`）、历史版本（`history.py`）、Markdown 导入导出（`markdown_io.py`）、跨空间薄弱点晋升（`promotion.py`）、空间 `Memory.md` 与总记忆同步（`space_notes.py` / `space_sync.py`）。 |
 | `backend/app/agenda/` | 日程管理、AI 目标拆解（`breakdown.py`）与 `.ics` 日历导出（`ical.py`）。 |
 | `backend/app/vision/` | 视觉转写与坐标框定位（`grounding.py`）、批改流水线（`pipeline.py`）、电路图网表抽取与拓扑校验（`circuit_netlist.py`）。 |
 | `backend/app/services/` & `backend/app/agents/` | 多格式文档解析与生成（`materials.py` / `office_readers.py` / `office_writers.py` / `pdf_ocr.py` / `slide_images.py`）、多协议模型路由（`llm.py` / `openai_responses.py` / `gemini.py`）、多模型库（`model_library.py`）、ChatGPT OAuth 与 Google ADC 认证。 |
-| `backend/app/code_sandbox/` & `backend/app/agent_tools/` | 本地代码安全运行与静态分析兜底、`create_document` / `edit_document` / `read_document`、联网真题与独立 SymPy 验算、技能管理与可选工作区工具。 |
+| `backend/app/code_sandbox/` & `backend/app/agent_tools/` | 本地代码安全运行与静态分析兜底、`create_document` / `edit_document` / `read_document`、联网搜索、联网真题与独立 SymPy 验算、页面与定时任务、技能管理与可选工作区工具。 |
 | `scripts/` | Windows 桌面端全量打包（`build-desktop.ps1`）、打包冒烟测试（`smoke-desktop.py`）、版本发布与更新产物哈希校验脚本。 |
 
 ### 关键工程设计取舍
